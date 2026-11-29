@@ -444,7 +444,10 @@ static int ash_pathname_expand_active_component(
     const char* directory,
     struct ash_pathname_matches* next
 ) {
-    DIR* stream = opendir(directory[0] != '\0' ? directory : ".");
+    DIR* stream;
+    do {
+        stream = opendir(directory[0] != '\0' ? directory : ".");
+    } while (stream == NULL && errno == EINTR);
     if (stream == NULL) {
         return ash_pathname_resource_error(errno) ? -1 : 0;
     }
@@ -456,6 +459,9 @@ static int ash_pathname_expand_active_component(
         errno = 0;
         struct dirent* entry = readdir(stream);
         if (entry == NULL) {
+            if (errno == EINTR) {
+                continue;
+            }
             if (errno != 0) {
                 if (ash_pathname_resource_error(errno)) {
                     result = -1;
