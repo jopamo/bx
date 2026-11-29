@@ -1055,6 +1055,7 @@ static bool ash_parameter_is(const struct ash_word_part* part, char parameter) {
  * buffer. A later, lazily selected $@ can affect an earlier $*. */
 enum ash_document_origin {
     ASH_DOCUMENT_STAR,
+    ASH_DOCUMENT_BODY_TEXT,
     ASH_DOCUMENT_OPERAND_TEXT,
     ASH_DOCUMENT_OPERAND_ESCAPE,
 };
@@ -1093,6 +1094,46 @@ static bool ash_document_mark(struct ash_shell* shell, struct ash_document_split
     return true;
 }
 
+static bool ash_document_syntax_byte(char byte) {
+    return byte != '\0' && strchr("':=<>[~", byte) != NULL;
+}
+
+/* At body level Bash protects ':' and '=' when already in IFS, and a
+ * retained backslash pair when the following byte is already in IFS.
+ * This quoting decision is byte-based; the final split uses characters.
+ * Record gaps for those decisions now: IFS can change before the join. */
+static bool ash_document_mark_body(struct ash_shell* shell, struct ash_document_split* split, const struct bx_text_buffer* text, size_t offset) {
+    const char* ifs = ash_var_get(shell, "IFS");
+    if (ifs == NULL)
+        ifs = " \t\n";
+    size_t begin = SIZE_MAX;
+    mbstate_t state = {0};
+    for (size_t i = 0u; i < text->length;) {
+        size_t start = i;
+        char c = text->data[i];
+        i += ash_character_width(text->data + i, text->length - i, &state);
+        bool protected = false;
+        if (c == '\\' && i < text->length) {
+            protected = strchr(ifs, (unsigned char)text->data[i]) != NULL;
+            i += ash_character_width(text->data + i, text->length - i, &state);
+        }
+        else if (c == ':' || c == '=') {
+            protected = strchr(ifs, c) != NULL;
+        }
+        else if (!ash_document_syntax_byte(c) && c != '"' && c != '$') {
+            continue;
+        }
+        if (protected) {
+            if (begin != SIZE_MAX && !ash_document_mark(shell, split, offset + begin, offset + start, ASH_DOCUMENT_BODY_TEXT))
+                return false;
+            begin = SIZE_MAX;
+        }
+        else if (begin == SIZE_MAX)
+            begin = start;
+    }
+    return begin == SIZE_MAX || ash_document_mark(shell, split, offset + begin, offset + text->length, ASH_DOCUMENT_BODY_TEXT);
+}
+
 /* Bash joins the resulting fields with one space. Each separator consumes
  * at least one original byte, so compaction needs no second body buffer. */
 static void ash_document_join(const struct ash_shell* shell, const struct ash_document_split* split, struct bx_text_buffer* body) {
@@ -1121,12 +1162,12 @@ static void ash_document_join(const struct ash_shell* shell, const struct ash_do
         while (read < range.end) {
             const char* text = body->data + read;
             size_t remaining = range.end - read;
-            /* In a selected default/alternate, ordinary source text is
-             * protected, but literal shell operators and both characters
-             * of a retained backslash pair can still delimit fields. A
-             * backslash-quoted dollar or backslash is literal data. */
-            bool raw = range.origin == ASH_DOCUMENT_OPERAND_TEXT;
-            bool exposed = range.origin == ASH_DOCUMENT_STAR || after_backslash || strchr("':=<>[~", *text) != NULL || (raw && (*text == '\\' || *text == '$'));
+            /* Ordinary source text stays protected. Body ranges already
+             * omit pairs protected by IFS at expansion time; test exposed
+             * syntax and retained pairs against the final IFS. */
+            bool body_text = range.origin == ASH_DOCUMENT_BODY_TEXT;
+            bool raw = body_text || range.origin == ASH_DOCUMENT_OPERAND_TEXT;
+            bool exposed = range.origin == ASH_DOCUMENT_STAR || after_backslash || ash_document_syntax_byte(*text) || (body_text && *text == '"') || (raw && (*text == '\\' || *text == '$'));
             after_backslash = raw && *text == '\\' && !after_backslash;
             size_t delimiter = exposed ? ash_ifs_delimiter_length(ifs, ifs_length, text, remaining) : 0u;
             if (delimiter != 0u) {
@@ -1276,10 +1317,13 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             if (ash_parameter_is(part, '@'))
                 frame->document_at = true;
             if (result_value != NULL) {
+                size_t begin = result_value->length - component.length;
                 bool literal = frame->operand && part->kind == ASH_WORD_TEXT;
-                if (literal || ash_parameter_is(part, '*')) {
+                if (!frame->operand && part->kind == ASH_WORD_TEXT && part->quote != ASH_QUOTE_BACKSLASH)
+                    appended = ash_document_mark_body(shell, document, &component, begin);
+                else if (literal || ash_parameter_is(part, '*')) {
                     enum ash_document_origin origin = !literal ? ASH_DOCUMENT_STAR : part->quote == ASH_QUOTE_BACKSLASH ? ASH_DOCUMENT_OPERAND_ESCAPE : ASH_DOCUMENT_OPERAND_TEXT;
-                    appended = ash_document_mark(shell, document, result_value->length - component.length, result_value->length, origin);
+                    appended = ash_document_mark(shell, document, begin, result_value->length, origin);
                 }
             }
         }
@@ -1542,7 +1586,10 @@ bool ash_expand_here_document(struct ash_shell* shell,
     }
     else {
         struct ash_document_split split = {0};
-        expanded = ash_expand_buffers(shell, &word, output, NULL, ASH_EXPANSION_WORD, bash_document ? &split : NULL, substitution_status);
+        /* Only a positional @ in the source can activate a final split.
+         * Selection (including skipped operands) remains expansion-owned. */
+        bool may_split = bash_document && length != 0u && memchr(body, '@', length) != NULL;
+        expanded = ash_expand_buffers(shell, &word, output, NULL, ASH_EXPANSION_WORD, may_split ? &split : NULL, substitution_status);
         if (expanded)
             ash_document_join(shell, &split, output);
         free(split.ranges);
