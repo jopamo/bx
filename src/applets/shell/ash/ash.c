@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/times.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -867,6 +868,32 @@ static int ash_builtin_unset(struct ash_shell* shell, const struct ash_command* 
     return status;
 }
 
+static int ash_builtin_times(struct ash_shell* shell, const struct ash_command* command) {
+    if (command->word_count != 1u && !(command->word_count == 2u && strcmp(command->words[1], "--") == 0)) {
+        ash_diag(shell, "usage: times");
+        return ash_special_builtin_error_status(shell, command, 2);
+    }
+    struct tms usage;
+    errno = 0;
+    long hz = sysconf(_SC_CLK_TCK);
+    if (hz <= 0 || times(&usage) == (clock_t)-1) {
+        ash_exec_error(shell, "times", errno != 0 ? errno : EIO);
+        return ash_special_builtin_error_status(shell, command, 1);
+    }
+    const clock_t ticks[] = {usage.tms_utime, usage.tms_stime, usage.tms_cutime, usage.tms_cstime};
+    for (size_t i = 0; i < sizeof(ticks) / sizeof(ticks[0]); ++i) {
+        intmax_t seconds = ticks[i] / hz;
+        if (printf("%jdm%fs%c", seconds / 60, (double)(seconds % 60) + (double)(ticks[i] % hz) / (double)hz, i % 2u == 0u ? ' ' : '\n') < 0)
+            break;
+    }
+    if (fflush(stdout) == EOF || ferror(stdout)) {
+        ash_diag(shell, "times: write error: %s", strerror(errno));
+        clearerr(stdout);
+        return ash_special_builtin_error_status(shell, command, 1);
+    }
+    return 0;
+}
+
 static int ash_builtin_umask(struct ash_shell* shell, const struct ash_command* command) {
     if (command->word_count == 1u) {
         mode_t mask = umask(0);
@@ -1457,6 +1484,8 @@ static int ash_run_builtin(struct ash_shell* shell, enum ash_builtin_kind builti
             return ash_builtin_exit(shell, command);
         case ASH_BUILTIN_TRAP:
             return ash_trap_builtin(shell, command);
+        case ASH_BUILTIN_TIMES:
+            return ash_builtin_times(shell, command);
         case ASH_BUILTIN_KILL:
             return ash_kill_builtin(shell, command);
         case ASH_BUILTIN_GETOPTS:
