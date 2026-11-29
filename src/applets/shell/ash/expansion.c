@@ -192,16 +192,9 @@ static bool ash_append_numbered_parameter(struct ash_shell* shell, struct bx_tex
     return ash_append_parameter_value(shell, output, ash_positional(shell, index), name, name_length, measure);
 }
 
-static const char* ash_ifs_joiner(const struct ash_shell* shell) {
-    const char* ifs = ash_var_get(shell, "IFS");
-    if (ifs == NULL) {
-        return " ";
-    }
-    return ifs;
-}
-
 static bool ash_append_positionals_joined(
     struct ash_shell* shell,
+    char parameter,
     struct bx_text_buffer* output
 ) {
     const struct ash_positional_frame* positionals =
@@ -209,18 +202,21 @@ static bool ash_append_positionals_joined(
     if (positionals == NULL) {
         return true;
     }
-    const char* ifs = ash_ifs_joiner(shell);
+    const char* separator = parameter == '@' && ash_shell_policy_is_bash(&shell->policy) ? " " : ash_var_get(shell, "IFS");
+    if (separator == NULL) {
+        separator = " ";
+    }
     size_t separator_length = 0u;
-    if (positionals->count > 1u && ifs[0] != '\0') {
+    if (positionals->count > 1u && separator[0] != '\0') {
         mbstate_t state = {0};
-        separator_length = ash_character_width(ifs, strnlen(ifs, MB_CUR_MAX), &state);
+        separator_length = ash_character_width(separator, strnlen(separator, MB_CUR_MAX), &state);
     }
     for (size_t i = 0u; i < positionals->count; i++) {
         if (i != 0 &&
             !ash_expansion_append_span(
                 shell,
                 output,
-                ifs,
+                separator,
                 separator_length
             )) {
             return false;
@@ -274,7 +270,7 @@ static bool ash_append_special(struct ash_shell* shell, char parameter, struct b
             return ash_append_parameter_value(shell, output, number, NULL, 0u, length);
         case '@':
         case '*':
-            return ash_append_positionals_joined(shell, output);
+            return ash_append_positionals_joined(shell, parameter, output);
         default:
             return false;
     }
