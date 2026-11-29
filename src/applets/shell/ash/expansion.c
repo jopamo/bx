@@ -537,10 +537,11 @@ static bool ash_tilde_prefix_expand(struct ash_shell* shell, const struct ash_wo
     if (part->kind != ASH_WORD_TEXT || ash_word_part_is_quoted(part) || part->length == 0u || part->text[0] != '~') {
         return true;
     }
-    size_t length = 1u;
+    bool directory = part->length >= 2u && (part->text[1] == '+' || part->text[1] == '-');
+    size_t length = directory ? 2u : 1u;
     while (length < part->length && part->text[length] != '/' && !(assignment && part->text[length] == ':')) {
         unsigned char c = (unsigned char)part->text[length];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
+        if (directory || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
             return true;
         }
         length++;
@@ -548,14 +549,18 @@ static bool ash_tilde_prefix_expand(struct ash_shell* shell, const struct ash_wo
     if (length == part->length && !word_end) {
         return true;
     }
-    if (length == 1u) {
+    if (directory) {
+        if (!ash_shell_policy_is_bash(&shell->policy))
+            return true;
+        prefix->value = ash_var_get(shell, part->text[1] == '+' ? "PWD" : "OLDPWD");
+        if (prefix->value == NULL)
+            return true;
+    }
+    else if (length == 1u) {
         prefix->value = ash_var_get(shell, "HOME");
         if (prefix->value == NULL && !ash_shell_policy_is_bash(&shell->policy)) {
             return true;
         }
-    }
-    else if (part->text[1] == '-') {
-        return true;
     }
     if (prefix->value == NULL) {
         char* name = strndup(part->text, length);
