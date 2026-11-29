@@ -126,7 +126,8 @@ static int ash_open_redirection(
     const struct ash_shell* shell,
     const struct ash_redir* redirection
 ) {
-    if (redirection->kind == ASH_REDIR_HERE_DOCUMENT) {
+    bool here_string = redirection->kind == ASH_REDIR_HERE_STRING;
+    if (here_string || redirection->kind == ASH_REDIR_HERE_DOCUMENT) {
         int directory = bx_fd_open_cloexec("/tmp", O_RDONLY | O_DIRECTORY, 0);
         if (directory < 0) {
             return -1;
@@ -142,7 +143,7 @@ static int ash_open_redirection(
             errno = error;
             return -1;
         }
-        if (!bx_xwrite_all(fd, redirection->target, redirection->target_length) || bx_fd_lseek(fd, 0, SEEK_SET) < 0) {
+        if (!bx_xwrite_all(fd, redirection->target, redirection->target_length) || (here_string && !bx_xwrite_all(fd, "\n", 1u)) || bx_fd_lseek(fd, 0, SEEK_SET) < 0) {
             error = errno;
             close(fd);
             errno = error;
@@ -297,7 +298,16 @@ int ash_redirection_transaction_apply(
 
         char* target = NULL;
         if (redirection->target_word != NULL) {
-            if (ash_expand_redirection(shell, redirection->target_word, &target, &transaction->substitution_status) != ASH_REDIRECTION_EXPANSION_OK) {
+            bool ok;
+            if (redirection->kind == ASH_REDIR_HERE_STRING) {
+                ok = ash_expand_word(shell, redirection->target_word, &target, NULL);
+                /* A commandless Bash here-string reports setup status, not substitution status. */
+                transaction->substitution_status = 0;
+            }
+            else {
+                ok = ash_expand_redirection(shell, redirection->target_word, &target, &transaction->substitution_status) == ASH_REDIRECTION_EXPANSION_OK;
+            }
+            if (!ok) {
                 free(target);
                 status = 1;
                 break;
@@ -347,7 +357,8 @@ int ash_redirection_transaction_apply(
         int open_error = errno;
         bx_text_buffer_destroy(&body);
         if (fd < 0) {
-            ash_exec_error(shell, redirection->kind == ASH_REDIR_HERE_DOCUMENT ? "here-document" : redirection->target, open_error);
+            const char* subject = redirection->kind == ASH_REDIR_HERE_STRING ? "here-string" : redirection->kind == ASH_REDIR_HERE_DOCUMENT ? "here-document" : redirection->target;
+            ash_exec_error(shell, subject, open_error);
             free(target);
             status = 1;
             break;

@@ -13,6 +13,7 @@ enum ash_redir_kind {
     ASH_REDIR_APPEND,
     ASH_REDIR_READWRITE,
     ASH_REDIR_DUP,
+    ASH_REDIR_HERE_STRING,
     ASH_REDIR_HERE_DOCUMENT,
 };
 

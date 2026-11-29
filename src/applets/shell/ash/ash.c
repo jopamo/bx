@@ -2193,7 +2193,7 @@ static enum ash_command_build_result ash_ast_add_redirection(
     switch (redirection->prefix.kind) {
         case ASH_REDIRECTION_PREFIX_DEFAULT:
             fd = (redirection->operator == ASH_TOKEN_LESS || redirection->operator == ASH_TOKEN_LESS_AND || redirection->operator == ASH_TOKEN_LESS_GREAT || redirection->operator == ASH_TOKEN_DLESS ||
-                  redirection->operator == ASH_TOKEN_DLESS_DASH)
+                  redirection->operator == ASH_TOKEN_DLESS_DASH || redirection->operator == ASH_TOKEN_TLESS)
                      ? 0
                      : 1;
             break;
@@ -2244,6 +2244,9 @@ static enum ash_command_build_result ash_ast_add_redirection(
             }
             return ASH_COMMAND_BUILD_OK;
         }
+        case ASH_TOKEN_TLESS:
+            kind = ASH_REDIR_HERE_STRING;
+            break;
         case ASH_TOKEN_LESS:
             kind = ASH_REDIR_IN;
             break;
