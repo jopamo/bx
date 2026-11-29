@@ -764,6 +764,7 @@ struct ash_expansion_component {
     bool quoted;
     bool new_field;
     size_t joined_end;
+    size_t ending_operand_width;
 };
 
 struct ash_expansion_components {
@@ -794,7 +795,7 @@ static bool ash_expansion_components_push(struct ash_shell* shell, struct ash_ex
     }
     /* Retain the existing per-segment C-string policy for decoded NULs. */
     text->length = strnlen(text->data != NULL ? text->data : "", text->length);
-    components->values[components->count++] = (struct ash_expansion_component){*text, split, quoted, new_field, 0u};
+    components->values[components->count++] = (struct ash_expansion_component){.text = *text, .split = split, .quoted = quoted, .new_field = new_field};
     *text = (struct bx_text_buffer){0};
     return true;
 }
@@ -812,7 +813,7 @@ struct ash_operand_frame {
     bool tilde_position;
     bool operand;
     size_t component_start;
-    bool rejoin_at;
+    bool split_at;
     bool quoted_at;
     bool keep_at_fields;
     bool trim_field_edges;
@@ -1846,11 +1847,11 @@ struct ash_split_candidate {
     struct bx_text_buffer pattern;
     bool pattern_escape;
     bool present;
-    bool whitespace;
+    enum { ASH_SPLIT_NONE, ASH_SPLIT_WHITE, ASH_SPLIT_NONWHITE } delimiter;
 };
 
-static bool ash_split_candidate_emit(struct ash_shell* shell, struct ash_split_candidate* candidate, struct ash_expanded_fields* fields, struct ash_expanded_fields* patterns, bool force) {
-    if (candidate->present || force) {
+static bool ash_split_candidate_emit(struct ash_shell* shell, struct ash_split_candidate* candidate, struct ash_expanded_fields* fields, struct ash_expanded_fields* patterns) {
+    if (candidate->present || candidate->delimiter == ASH_SPLIT_NONWHITE) {
         if (!ash_expanded_fields_push_span(shell, fields, candidate->value.data != NULL ? candidate->value.data : "", candidate->value.length) ||
             (patterns != NULL && !ash_expanded_fields_push_span(shell, patterns, candidate->pattern.data != NULL ? candidate->pattern.data : "", candidate->pattern.length))) {
             return false;
@@ -1860,7 +1861,7 @@ static bool ash_split_candidate_emit(struct ash_shell* shell, struct ash_split_c
     bx_text_buffer_clear(&candidate->pattern);
     candidate->pattern_escape = false;
     candidate->present = false;
-    candidate->whitespace = false;
+    candidate->delimiter = ASH_SPLIT_NONE;
     return true;
 }
 
@@ -1879,52 +1880,65 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
     }
     size_t ifs_length = strlen(ifs);
     struct ash_split_candidate candidate = {0};
+    size_t delimiter_component = 0u;
     bool ok = true;
     for (size_t i = 0u; ok && i < components->count; i++) {
         const struct ash_expansion_component* component = &components->values[i];
-        if (component->new_field && !ash_split_candidate_emit(shell, &candidate, fields, patterns, false)) {
+        if (component->new_field && !ash_split_candidate_emit(shell, &candidate, fields, patterns)) {
             ok = false;
             break;
         }
         const char* text = component->text.data != NULL ? component->text.data : "";
         size_t length = component->text.length;
         if (!component->split || ifs_length == 0u) {
-            if (length == 0u && !component->quoted) {
-                continue;
+            if (length != 0u || component->quoted) {
+                if (candidate.delimiter != ASH_SPLIT_NONE && !ash_split_candidate_emit(shell, &candidate, fields, patterns)) {
+                    ok = false;
+                    break;
+                }
+                ok = ash_split_candidate_append(shell, &candidate, patterns != NULL, text, length, component->quoted);
             }
-            if (candidate.whitespace && !ash_split_candidate_emit(shell, &candidate, fields, patterns, false)) {
-                ok = false;
-                break;
-            }
-            ok = ash_split_candidate_append(shell, &candidate, patterns != NULL, text, length, component->quoted);
-            continue;
         }
-        for (size_t position = 0u; ok && position < length;) {
-            size_t delimiter = ash_ifs_delimiter_length(ifs, ifs_length, text + position, length - position);
-            if (delimiter != 0u) {
-                if (ash_ifs_whitespace(ifs, (unsigned char)text[position])) {
-                    candidate.whitespace = true;
+        else {
+            for (size_t position = 0u; ok && position < length;) {
+                size_t delimiter = ash_ifs_delimiter_length(ifs, ifs_length, text + position, length - position);
+                if (delimiter != 0u) {
+                    if (ash_ifs_whitespace(ifs, (unsigned char)text[position])) {
+                        if (candidate.delimiter == ASH_SPLIT_NONE) {
+                            candidate.delimiter = ASH_SPLIT_WHITE;
+                            delimiter_component = i;
+                        }
+                    }
+                    else {
+                        if (candidate.delimiter == ASH_SPLIT_NONWHITE)
+                            ok = ash_split_candidate_emit(shell, &candidate, fields, patterns);
+                        candidate.delimiter = ASH_SPLIT_NONWHITE;
+                        delimiter_component = i;
+                    }
+                    position += delimiter;
+                    continue;
                 }
-                else {
-                    ok = ash_split_candidate_emit(shell, &candidate, fields, patterns, true);
+                if (candidate.delimiter != ASH_SPLIT_NONE && !ash_split_candidate_emit(shell, &candidate, fields, patterns)) {
+                    ok = false;
+                    break;
                 }
-                position += delimiter;
-                continue;
+                size_t start = position;
+                mbstate_t state = {0};
+                do {
+                    position += ash_character_width(text + position, length - position, &state);
+                } while (position < length && ash_ifs_delimiter_length(ifs, ifs_length, text + position, length - position) == 0u);
+                ok = ash_split_candidate_append(shell, &candidate, patterns != NULL, text + start, position - start, false);
             }
-            if (candidate.whitespace && !ash_split_candidate_emit(shell, &candidate, fields, patterns, false)) {
-                ok = false;
-                break;
-            }
-            size_t start = position;
-            mbstate_t state = {0};
-            do {
-                position += ash_character_width(text + position, length - position, &state);
-            } while (position < length && ash_ifs_delimiter_length(ifs, ifs_length, text + position, length - position) == 0u);
-            ok = ash_split_candidate_append(shell, &candidate, patterns != NULL, text + start, position - start, false);
+        }
+        /* A positional operand ends before the next piece of its enclosing
+         * word. Its last delimiter finishes the last field, not the word. */
+        if (candidate.delimiter != ASH_SPLIT_NONE && i - delimiter_component < component->ending_operand_width) {
+            candidate.present |= candidate.delimiter == ASH_SPLIT_NONWHITE;
+            candidate.delimiter = ASH_SPLIT_NONE;
         }
     }
     if (ok) {
-        ok = ash_split_candidate_emit(shell, &candidate, fields, patterns, false);
+        ok = ash_split_candidate_emit(shell, &candidate, fields, patterns);
     }
     bx_text_buffer_destroy(&candidate.value);
     bx_text_buffer_destroy(&candidate.pattern);
@@ -2254,15 +2268,20 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             frame->entered = true;
         }
         if (frame->index == active_word->count) {
-            if (frame->operand && frame->rejoin_at && !frame->quoted_at && !frame->keep_at_fields) {
+            if (frame->operand && (frame->split_at || frame->quoted_at || frame->keep_at_fields) && ash_shell_policy_is_bash(&shell->policy)) {
                 const char* ifs = ash_var_get(shell, "IFS");
-                if (ash_operand_at_protects_members(ifs) && strchr(ifs, ' ') == NULL && !ash_rejoin_operand(shell, components, frame->component_start, ifs))
-                    goto fail;
+                if (frame->split_at && !frame->quoted_at && !frame->keep_at_fields && ash_operand_at_protects_members(ifs) && strchr(ifs, ' ') == NULL) {
+                    if (!ash_rejoin_operand(shell, components, frame->component_start, ifs))
+                        goto fail;
+                }
+                else if ((frame->quoted_at || frame->keep_at_fields || ash_operand_at_protects_members(ifs)) && components->count > frame->component_start) {
+                    components->values[components->count - 1u].ending_operand_width = components->count - frame->component_start;
+                }
             }
             if (frames.count > 1u) {
                 struct ash_operand_frame* parent = &frames.values[frames.count - 2u];
                 parent->keep_at_fields |= frame->keep_at_fields;
-                parent->rejoin_at |= frame->rejoin_at;
+                parent->split_at |= frame->split_at;
                 parent->quoted_at |= frame->result_quoted && frame->quoted_at;
             }
             if (frame->trim_field_edges)
@@ -2341,7 +2360,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             bool rejoin = !quoted && protect && strchr(ifs, ' ') == NULL;
             /* One quoted member is still evidence of $@ for the enclosing
              * operand, but has no boundary of its own to preserve there. */
-            frame->rejoin_at |= rejoin || (bash_operand_at && quoted && positionals != NULL && positionals->count == 1u);
+            frame->split_at |= (!quoted && protect) || (bash_operand_at && quoted && positionals != NULL && positionals->count == 1u);
             frame->quoted_at |= quoted;
             if (protect && !rejoin && positionals != NULL && positionals->count > 1u)
                 frame->keep_at_fields = true;
