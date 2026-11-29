@@ -2098,6 +2098,20 @@ static bool ash_collect_empty_list(struct ash_shell* shell, const struct ash_ope
     return frame->capture_index != SIZE_MAX || !frame->result_quoted || !ash_shell_policy_is_bash(&shell->policy) || ash_expansion_components_push(shell, components, &empty, false, true, false);
 }
 
+static bool ash_positional_emits_fields(struct ash_shell* shell, const struct ash_operand_frame* frame, const struct ash_word_part* part) {
+    if (ash_parameter_is(part, '@'))
+        return true;
+    if (ash_word_part_is_quoted(part) || !ash_parameter_is(part, '*'))
+        return false;
+    /* A Bash alternative splits the joined $* when there is an IFS join
+     * character. Unset IFS uses space; empty IFS leaves positional boundaries. */
+    if (frame->operand && ash_shell_policy_is_bash(&shell->policy)) {
+        const char* ifs = ash_var_get(shell, "IFS");
+        return ifs != NULL && *ifs == '\0';
+    }
+    return true;
+}
+
 static bool ash_collect_components(struct ash_shell* shell, const struct ash_word* word, struct ash_expansion_components* components, int* substitution_status) {
     struct bx_text_buffer component = {0};
     struct ash_operand_frames frames;
@@ -2186,7 +2200,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             }
             continue;
         }
-        if (frame->capture_index == SIZE_MAX && (ash_parameter_is(part, '@') || (ash_parameter_is(part, '*') && !quoted))) {
+        if (frame->capture_index == SIZE_MAX && ash_positional_emits_fields(shell, frame, part)) {
             const struct ash_positional_frame* positionals = ash_scope_positionals(shell);
             if ((positionals == NULL || positionals->count == 0u) && !ash_collect_empty_list(shell, frame, components)) {
                 goto fail;
