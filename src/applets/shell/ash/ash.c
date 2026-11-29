@@ -2910,7 +2910,8 @@ static int ash_execute_ast_for(
     }
     ash_control_enter_loop(shell);
     for (size_t i = 0u; i < count && !shell->should_exit && !ash_execution_suppressed(shell) && !ash_control_pending(shell); i++) {
-        if (!ash_var_set(shell, node->value.for_loop.name, items[i], false)) {
+        char* const words[] = {"for", node->value.for_loop.name, "in", items[i]};
+        if (!ash_trace_words(shell, words, sizeof(words) / sizeof(words[0])) || !ash_var_set(shell, node->value.for_loop.name, items[i], false)) {
             status = 2;
             break;
         }
@@ -3246,7 +3247,7 @@ static void ash_print_help(FILE* stream, const char* progname) {
         fprintf(stream, "  --norc       do not read ~/.bashrc\n");
     }
     if (strcmp(progname, "bash") != 0)
-        fprintf(stream, "  -x           trace expanded simple commands to stderr (PS4 prefix)\n");
+        fprintf(stream, "  -x           trace simple commands and for iterations to stderr (PS4 prefix)\n");
     const char* onecmd = strcmp(progname, "bash") == 0 ? "onecmd, " : "";
     fprintf(stream, "  -o option-name\n");
     fprintf(stream, "               set allexport, errexit, hashall, noclobber, noexec, noglob, nounset, %sphysical, pipefail, or %s\n", onecmd, strcmp(progname, "bash") == 0 ? "verbose" : "verbose/xtrace");
