@@ -763,7 +763,7 @@ struct ash_expansion_component {
     bool split;
     bool quoted;
     bool new_field;
-    size_t previous_at_boundary;
+    size_t joined_end;
 };
 
 struct ash_expansion_components {
@@ -812,7 +812,8 @@ struct ash_operand_frame {
     bool tilde_position;
     bool operand;
     size_t component_start;
-    size_t pending_at_boundary;
+    bool rejoin_at;
+    bool quoted_at;
     bool keep_at_fields;
     bool trim_field_edges;
     bool document_at;
@@ -2149,6 +2150,84 @@ static void ash_trim_operand_field_edges(struct ash_expansion_components* compon
     }
 }
 
+/* Split the selected operand, not its parent word. Compact exposed bytes in
+ * place so quoted positional and pattern spans keep their provenance. A
+ * completed child range is already a single field, including a quoted null. */
+static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_components* components, size_t start, const char* ifs) {
+    const size_t end = components->count;
+    const size_t ifs_length = strlen(ifs);
+    enum { BEGIN, LEADING_WHITE, DATA, AFTER_WHITE, AFTER_DELIMITER } state = BEGIN;
+    struct bx_text_buffer* trailing = NULL;
+    bool saw_value = false;
+    for (size_t i = start; i < end; i++) {
+        struct ash_expansion_component* part = &components->values[i];
+        if (part->new_field) {
+            /* Only a later positional member can start a field here. */
+            if (!ash_expansion_append_char(shell, &components->values[i - 1u].text, ' '))
+                return false;
+            part->new_field = false;
+        }
+        if (part->joined_end > i) {
+            i = part->joined_end - 1u;
+            state = DATA;
+            trailing = NULL;
+            saw_value = true;
+            continue;
+        }
+        struct bx_text_buffer* text = &part->text;
+        if (text->length == 0u && !part->quoted)
+            continue;
+        saw_value = true;
+        if (!part->split) {
+            state = DATA;
+            trailing = NULL;
+            continue;
+        }
+        part->split = false;
+        size_t written = 0u;
+        mbstate_t mb = {0};
+        for (size_t pos = 0u; pos < text->length;) {
+            char* byte = text->data + pos;
+            size_t remaining = text->length - pos;
+            size_t delimiter = ash_ifs_delimiter_length(ifs, ifs_length, byte, remaining);
+            if (delimiter == 0u) {
+                size_t width = ash_character_width(byte, remaining, &mb);
+                memmove(text->data + written, byte, width);
+                written += width;
+                pos += width;
+                state = DATA;
+                trailing = NULL;
+                continue;
+            }
+            bool white = ash_ifs_whitespace(ifs, (unsigned char)*byte);
+            if (white ? state == DATA : state != LEADING_WHITE && state != AFTER_WHITE) {
+                text->data[written++] = ' ';
+                trailing = text;
+            }
+            if (!white)
+                state = AFTER_DELIMITER;
+            else if (state == DATA || state == BEGIN)
+                state = state == DATA ? AFTER_WHITE : LEADING_WHITE;
+            pos += delimiter;
+        }
+        text->length = written;
+        text->data[written] = '\0';
+    }
+    if (trailing != NULL)
+        trailing->data[--trailing->length] = '\0';
+    if (saw_value) {
+        /* Mark empty edge components as part of the result, so a delimiter-
+         * only operand emits one empty argument and its cached extent survives
+         * empty-IFS edge trimming in an enclosing frame. */
+        struct ash_expansion_component* first = &components->values[start];
+        struct ash_expansion_component* last = &components->values[end - 1u];
+        first->joined_end = end;
+        first->quoted |= first->text.length == 0u;
+        last->quoted |= last->text.length == 0u;
+    }
+    return true;
+}
+
 static bool ash_collect_components(struct ash_shell* shell, const struct ash_word* word, struct ash_expansion_components* components, int* substitution_status) {
     struct bx_text_buffer component = {0};
     struct ash_operand_frames frames;
@@ -2175,18 +2254,14 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             frame->entered = true;
         }
         if (frame->index == active_word->count) {
-            /* A reached multi-field quoted list keeps the other positional
-             * boundaries in this operand. Otherwise rejoin just its pending
-             * members, not already completed nested words. */
-            if (!frame->keep_at_fields) {
-                for (size_t i = frame->pending_at_boundary; i != 0u; i = components->values[i].previous_at_boundary) {
-                    if (!ash_expansion_append_char(shell, &components->values[i - 1u].text, ' '))
-                        goto fail;
-                    components->values[i].new_field = false;
-                }
+            if (frame->operand && frame->rejoin_at && !frame->quoted_at && !frame->keep_at_fields) {
+                const char* ifs = ash_var_get(shell, "IFS");
+                if (ash_operand_at_protects_members(ifs) && strchr(ifs, ' ') == NULL && !ash_rejoin_operand(shell, components, frame->component_start, ifs))
+                    goto fail;
             }
-            else if (frames.count > 1u) {
-                frames.values[frames.count - 2u].keep_at_fields = true;
+            if (frames.count > 1u) {
+                frames.values[frames.count - 2u].keep_at_fields |= frame->keep_at_fields;
+                frames.values[frames.count - 2u].rejoin_at |= frame->rejoin_at;
             }
             if (frame->trim_field_edges)
                 ash_trim_operand_field_edges(components, frame->component_start);
@@ -2261,16 +2336,13 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             const char* ifs = frame->operand && !quoted && ash_parameter_is(part, '@') && ash_shell_policy_is_bash(&shell->policy) ? ash_var_get(shell, "IFS") : NULL;
             bool protect = quoted || ash_operand_at_protects_members(ifs);
             bool rejoin = !quoted && protect && strchr(ifs, ' ') == NULL;
+            frame->rejoin_at |= rejoin;
+            frame->quoted_at |= quoted;
             if (protect && !rejoin && positionals != NULL && positionals->count > 1u)
                 frame->keep_at_fields = true;
             for (size_t j = 0u; positionals != NULL && j < positionals->count; j++) {
                 if (!ash_expansion_append_text(shell, &component, positionals->values[j]) || !ash_expansion_components_push(shell, components, &component, !protect, protect, j != 0u)) {
                     goto fail;
-                }
-                if (rejoin && j != 0u) {
-                    size_t i = components->count - 1u;
-                    components->values[i].previous_at_boundary = frame->pending_at_boundary;
-                    frame->pending_at_boundary = i;
                 }
             }
             continue;
