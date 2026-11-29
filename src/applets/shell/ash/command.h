@@ -46,6 +46,9 @@ struct ash_command {
     int substitution_status;
     /* The command utility removes special-builtin invocation properties. */
     bool regular_builtin_semantics;
+    /* Execution view only: original words to trace after prefix preparation,
+     * including any command utility prefixes omitted from this view. */
+    const struct ash_command* deferred_trace;
 };
 
 #endif /* BX_APPLETS_SHELL_ASH_COMMAND_H */

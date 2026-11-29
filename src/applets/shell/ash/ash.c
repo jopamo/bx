@@ -210,19 +210,7 @@ static char* ash_strdup_text(const struct ash_shell* shell, const char* text) {
 }
 
 static void ash_command_init(struct ash_command* command) {
-    command->substitution_status = 0;
-    command->regular_builtin_semantics = false;
-    command->words = NULL;
-    command->word_count = 0;
-    command->word_cap = 0;
-
-    command->assignments = NULL;
-    command->assignment_count = 0;
-    command->assignment_cap = 0;
-
-    command->redirs = NULL;
-    command->redir_count = 0;
-    command->redir_cap = 0;
+    *command = (struct ash_command){0};
 }
 
 /* On success the command owns the word; failure leaves its owner unchanged. */
@@ -402,6 +390,11 @@ static bool ash_trace_words(struct ash_shell* shell, char* const* words, size_t 
     return true;
 }
 
+static bool ash_trace_prepared_command(struct ash_shell* shell, const struct ash_command* command) {
+    const struct ash_command* original = command->deferred_trace;
+    return original == NULL || ash_trace_words(shell, original->words, original->word_count);
+}
+
 static int ash_apply_command_assignments_shell(struct ash_shell* shell, const struct ash_command* command, bool force_export, int* substitution_status) {
     for (size_t i = 0; i < command->assignment_count; i++) {
         char* text = NULL;
@@ -501,6 +494,10 @@ static bool ash_apply_command_assignments_temporary(struct ash_shell* shell, con
         }
     }
     ash_assignment_values_destroy(values, value_count);
+    if (!ash_trace_prepared_command(shell, command)) {
+        (void)ash_scope_pop(shell, ASH_SCOPE_TEMPORARY_ASSIGNMENT);
+        return false;
+    }
     return true;
 }
 
@@ -1769,7 +1766,7 @@ static int ash_execute_builtin_current(struct ash_shell* shell, const struct ash
         }
         return 1;
     }
-    if (temporary_scope && !ash_apply_command_assignments_temporary(shell, command, false)) {
+    if (!(temporary_scope ? ash_apply_command_assignments_temporary(shell, command, false) : ash_trace_prepared_command(shell, command))) {
         (void)ash_redirection_transaction_rollback(shell, &saved);
         return 1;
     }
@@ -1897,7 +1894,10 @@ static int ash_execute_single_command_forked(
         prepared.substitution_status = saved.substitution_status;
         context.command = &prepared;
     }
-    if (!ash_expand_command_assignments(shell, command, &prepared.substitution_status, &context.assignment_values)) {
+    if (!ash_expand_command_assignments(shell, command, &prepared.substitution_status, &context.assignment_values) || !ash_trace_prepared_command(shell, command)) {
+        if (context.assignment_values != NULL) {
+            ash_assignment_values_destroy(context.assignment_values, command->assignment_count);
+        }
         if (prepare_redirections) {
             (void)ash_redirection_transaction_rollback(shell, &saved);
         }
@@ -1960,11 +1960,15 @@ static int ash_execute_command(
         return ash_run_foreground_child(shell, ASH_JOB_FOREGROUND_COMMAND, ASH_PROCESS_SUBSHELL, ash_commandless_child_main, &context, NULL);
     }
 
+    if (command->assignment_count == 0u && !ash_trace_words(shell, command->words, command->word_count)) {
+        return 1;
+    }
     struct ash_command_prefix prefix = {0};
     for (size_t i = 0u; i < command->word_count && prefix.state != ASH_COMMAND_PREFIX_COMPLETE; i++) {
         ash_command_prefix_add(shell, &prefix, command->words[i], i);
     }
     struct ash_command prepared = *command;
+    prepared.deferred_trace = command->assignment_count != 0u ? command : NULL;
     prepared.words += prefix.index;
     prepared.word_count -= prefix.index;
     prepared.regular_builtin_semantics = prefix.via_command;
@@ -2438,7 +2442,7 @@ static int ash_execute_ast_simple(
     if (build != ASH_COMMAND_BUILD_OK) {
         return ash_command_build_status(build);
     }
-    int status = ash_trace_words(shell, command.words, command.word_count) ? ash_execute_command(shell, &command) : 1;
+    int status = ash_execute_command(shell, &command);
     ash_command_destroy(&command);
     return status;
 }
