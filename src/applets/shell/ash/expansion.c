@@ -615,7 +615,7 @@ enum ash_parameter_selection_kind {
     ASH_PARAMETER_UNMODIFIED,
     ASH_PARAMETER_SELECTED_VALUE,
     ASH_PARAMETER_SELECTED_WORD,
-    ASH_PARAMETER_SELECTED_EMPTY,
+    ASH_PARAMETER_NO_FIELDS,
 };
 
 enum ash_operand_action {
@@ -710,12 +710,21 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
     if (operator != '-' && operator != '+' && operator != '=' && operator != '?') {
         return true;
     }
-    if (part->length == 0u || part->text[part->length - 1u] != '}' || (reference.special && strchr("@*", part->text[reference.start]) != NULL)) {
+    char parameter = part->text[reference.start];
+    bool list = reference.special && (parameter == '@' || parameter == '*');
+    if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (colon || operator != '+' || !ash_shell_policy_is_bash(&shell->policy)))) {
         return ash_expansion_bad_substitution(shell, part->text);
     }
-    bool null;
-    bool set = ash_parameter_reference_state(shell, part->text, &reference, &null);
-    bool missing = !set || (colon && null);
+    bool missing;
+    if (list) {
+        const struct ash_positional_frame* args = ash_scope_positionals(shell);
+        missing = args == NULL || args->count == 0u;
+    }
+    else {
+        bool null;
+        bool set = ash_parameter_reference_state(shell, part->text, &reference, &null);
+        missing = !set || (colon && null);
+    }
     bool use_word = operator == '+' ? !missing : missing;
     if (use_word) {
         if (operator == '=' && (reference.numbered || reference.special)) {
@@ -738,7 +747,7 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
         return true;
     }
     if (operator == '+') {
-        selection->kind = ASH_PARAMETER_SELECTED_EMPTY;
+        selection->kind = list && parameter == '@' ? ASH_PARAMETER_NO_FIELDS : ASH_PARAMETER_SELECTED_VALUE;
         return true;
     }
     selection->kind = ASH_PARAMETER_SELECTED_VALUE;
@@ -1433,6 +1442,8 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         if (!ash_select_parameter_operand(shell, part, &selection)) {
             goto fail;
         }
+        if (selection.kind == ASH_PARAMETER_NO_FIELDS)
+            continue;
         if (selection.kind != ASH_PARAMETER_UNMODIFIED) {
             bool appended =
                 selection.kind == ASH_PARAMETER_SELECTED_WORD
@@ -2080,6 +2091,13 @@ static bool ash_part_requires_splitting(const struct ash_word_part* part) {
         ash_word_part_is_expansion(part);
 }
 
+/* Only an enclosing quoted alternative can supply a field when a Bash
+ * positional expansion has none of its own. */
+static bool ash_collect_empty_list(struct ash_shell* shell, const struct ash_operand_frame* frame, struct ash_expansion_components* components) {
+    struct bx_text_buffer empty = {0};
+    return frame->capture_index != SIZE_MAX || !frame->result_quoted || !ash_shell_policy_is_bash(&shell->policy) || ash_expansion_components_push(shell, components, &empty, false, true, false);
+}
+
 static bool ash_collect_components(struct ash_shell* shell, const struct ash_word* word, struct ash_expansion_components* components, int* substitution_status) {
     struct bx_text_buffer component = {0};
     struct ash_operand_frames frames;
@@ -2144,6 +2162,12 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         if (!ash_select_parameter_operand(shell, part, &selection)) {
             goto fail;
         }
+        if (selection.kind == ASH_PARAMETER_NO_FIELDS) {
+            if (!ash_collect_empty_list(shell, frame, components)) {
+                goto fail;
+            }
+            continue;
+        }
         if (selection.kind != ASH_PARAMETER_UNMODIFIED) {
             bool collected;
             if (selection.kind == ASH_PARAMETER_SELECTED_WORD) {
@@ -2164,10 +2188,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         }
         if (frame->capture_index == SIZE_MAX && (ash_parameter_is(part, '@') || (ash_parameter_is(part, '*') && !quoted))) {
             const struct ash_positional_frame* positionals = ash_scope_positionals(shell);
-            /* In Bash the enclosing "${v:-...}" or "${v:+...}" preserves an
-             * empty argument even when its selected $@ supplies no fields. */
-            if ((positionals == NULL || positionals->count == 0u) && frame->result_quoted && ash_shell_policy_is_bash(&shell->policy) &&
-                !ash_expansion_components_push(shell, components, &component, false, true, false)) {
+            if ((positionals == NULL || positionals->count == 0u) && !ash_collect_empty_list(shell, frame, components)) {
                 goto fail;
             }
             for (size_t j = 0u; positionals != NULL && j < positionals->count; j++) {
