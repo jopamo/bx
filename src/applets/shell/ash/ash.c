@@ -20,6 +20,7 @@
 #include "applets/shell/ash/alias_builtins.h"
 #include "applets/shell/ash/aliases.h"
 #include "applets/shell/ash/command.h"
+#include "applets/shell/ash/command_cache.h"
 #include "applets/shell/ash/command_resolution.h"
 #include "applets/shell/ash/diagnostic.h"
 #include "applets/shell/ash/executor.h"
@@ -517,6 +518,12 @@ static int ash_apply_command_assignments_env(struct ash_shell* shell, const stru
                 ash_exec_error(shell, "setenv", err);
             }
             return 1;
+        }
+        /* These child-only prefixes bypass shell variable publication. */
+        if (strcmp(name, "PATH") == 0) {
+            struct ash_scope* owner = ash_var_path_scope(shell);
+            if (owner != NULL)
+                ash_command_cache_clear(&owner->command_cache);
         }
         free(name);
     }
@@ -1328,6 +1335,54 @@ static int ash_describe_command(struct ash_shell* shell, const char* name, const
     return (verbose ? printf("%s is %s\n", name, kind) : puts(name)) >= 0 ? 1 : -1;
 }
 
+static int ash_builtin_hash(struct ash_shell* shell, const struct ash_command* command) {
+    size_t i = 1;
+    bool reset = i < command->word_count && strcmp(command->words[i], "-r") == 0;
+    if (reset)
+        i++;
+    if (i < command->word_count && strcmp(command->words[i], "--") == 0)
+        i++;
+    else if (i < command->word_count && command->words[i][0] == '-' && command->words[i][1] != '\0') {
+        ash_diag(shell, "hash: unsupported option '%s'", command->words[i]);
+        return 2;
+    }
+    struct ash_scope* owner = ash_var_path_scope(shell);
+    if (reset) {
+        if (i != command->word_count) {
+            ash_diag(shell, "hash: -r takes no operands");
+            return 2;
+        }
+        if (owner != NULL)
+            ash_command_cache_clear(&owner->command_cache);
+        return 0;
+    }
+    if (i == command->word_count) {
+        for (const struct ash_command_cache* entry = owner != NULL ? owner->command_cache : NULL; entry != NULL; entry = entry->next) {
+            if (ash_command_resolve(shell, entry->name).kind == ASH_COMMAND_PATH_SEARCH && puts(entry->path) == EOF)
+                break;
+        }
+        if (ferror(stdout) || fflush(stdout) != 0) {
+            ash_diag(shell, "hash: write error: %s", strerror(errno));
+            clearerr(stdout);
+            return 1;
+        }
+        return 0;
+    }
+    int status = 0;
+    for (; i < command->word_count; i++) {
+        const char* name = command->words[i];
+        struct ash_command_resolution resolution = ash_command_resolve(shell, name);
+        if (resolution.kind == ASH_COMMAND_EXPLICIT_PATH || resolution.kind == ASH_COMMAND_FUNCTION || resolution.kind == ASH_COMMAND_BX_APPLET || ash_command_resolution_is_builtin(&resolution))
+            continue;
+        int error = resolution.kind == ASH_COMMAND_PATH_SEARCH ? ash_external_command_remember(shell, name) : ENOENT;
+        if (error != 0) {
+            ash_diag(shell, "hash: %s: %s", name, strerror(error));
+            status = 1;
+        }
+    }
+    return status;
+}
+
 static int ash_builtin_command(struct ash_shell* shell, const struct ash_command* command) {
     struct ash_command_options options = {0};
     size_t index = 1;
@@ -1484,6 +1539,8 @@ static int ash_run_builtin(struct ash_shell* shell, enum ash_builtin_kind builti
             return ash_builtin_exit(shell, command);
         case ASH_BUILTIN_TRAP:
             return ash_trap_builtin(shell, command);
+        case ASH_BUILTIN_HASH:
+            return ash_builtin_hash(shell, command);
         case ASH_BUILTIN_TIMES:
             return ash_builtin_times(shell, command);
         case ASH_BUILTIN_KILL:

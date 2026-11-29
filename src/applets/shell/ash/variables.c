@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "applets/shell/ash/command_cache.h"
 #include "applets/shell/ash/control.h"
 #include "applets/shell/ash/diagnostic.h"
 #include "applets/shell/ash/locale_state.h"
@@ -94,6 +95,17 @@ static struct ash_var* ash_var_find_len(
             ASH_SCOPE_LOOKUP_VISIBLE,
             owner
         );
+}
+
+struct ash_scope* ash_var_path_scope(struct ash_shell* shell) {
+    struct ash_scope* owner;
+    (void)ash_var_find_len(shell, "PATH", 4u, &owner);
+    return owner;
+}
+
+static void ash_var_forget_paths(struct ash_scope* owner, const char* name, size_t length) {
+    if (length == 4u && memcmp(name, "PATH", 4u) == 0)
+        ash_command_cache_clear(&owner->command_cache);
 }
 
 static const struct ash_var* ash_var_find_len_const(
@@ -410,6 +422,7 @@ static bool ash_var_set_in_scope(
         return false;
     }
     ash_value_destroy(&previous);
+    ash_var_forget_paths(scope, var->name, var->name_length);
     var->option_offset = 0u;
     assert(ash_var_list_invariants(scope->variables));
     return ash_vars_refresh_locale(shell);
@@ -657,6 +670,7 @@ bool ash_var_unset(struct ash_shell* shell, const char* name) {
         struct ash_var* current = *link;
         if (current->name_length == name_length &&
             memcmp(current->name, name, name_length) == 0) {
+            ash_var_forget_paths(owner, name, name_length);
             *link = current->next;
             bool published = ash_var_publish_visible(shell, name, name_length);
             current->next = NULL;

@@ -30,6 +30,8 @@ struct ash_positional_frame {
 struct ash_scope {
     enum ash_scope_kind kind;
     struct ash_var* variables;
+    /* Locations remembered for this frame's PATH binding, never for a shadowed one. */
+    struct ash_command_cache* command_cache;
     bool has_positionals;
     struct ash_positional_frame positionals;
     struct ash_scope* parent;

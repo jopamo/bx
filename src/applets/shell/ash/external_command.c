@@ -2,9 +2,11 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "applets/shell/ash/command_cache.h"
 #include "applets/shell/ash/command_resolution.h"
 #include "applets/shell/ash/diagnostic.h"
 #include "applets/shell/ash/external_command.h"
+#include "applets/shell/ash/scope.h"
 #include "applets/shell/ash/variables.h"
 #include "lib/child_runner.h"
 
@@ -19,21 +21,49 @@ static char* ash_standard_path(void) {
     return NULL;
 }
 
-int ash_external_command_find(const struct ash_shell* shell, const struct ash_command_resolution* resolution, char** path_out) {
-    *path_out = NULL;
-    if (resolution->kind == ASH_COMMAND_EXPLICIT_PATH || resolution->kind == ASH_COMMAND_HASHED_EXTERNAL)
-        return bx_child_find_executable(resolution->target.path, "",
-                                        BX_CHILD_PATH_SEARCH_CONTINUE_ON_ERROR, path_out);
-    if (resolution->kind != ASH_COMMAND_PATH_SEARCH)
-        return ENOENT;
+/* Consult the active binding only after expansions and command assignments. */
+static struct ash_command_resolution ash_external_effective(struct ash_shell* shell, const struct ash_command_resolution* resolution) {
+    if (resolution->kind == ASH_COMMAND_PATH_SEARCH && !resolution->default_path) {
+        struct ash_scope* owner = ash_var_path_scope(shell);
+        const char* path = owner != NULL ? ash_command_cache_find(owner->command_cache, resolution->command_name) : NULL;
+        if (path != NULL)
+            return ash_command_resolution_hashed_external(resolution->command_name, path);
+    }
+    return *resolution;
+}
 
-    char* standard = resolution->default_path ? ash_standard_path() : NULL;
-    const char* path = resolution->default_path ? (standard != NULL ? standard : BX_CHILD_DEFAULT_PATH) : ash_var_get(shell, "PATH");
-    int error = path != NULL
-        ? bx_child_find_executable(resolution->command_name, path,
-                                   BX_CHILD_PATH_SEARCH_CONTINUE_ON_ERROR, path_out)
-        : ENOENT;
+static int ash_external_path_find(const struct ash_shell* shell, const char* name, bool default_path, char** path_out) {
+    char* standard = default_path ? ash_standard_path() : NULL;
+    const char* path = default_path ? (standard != NULL ? standard : BX_CHILD_DEFAULT_PATH) : ash_var_get(shell, "PATH");
+    int error = path != NULL ? bx_child_find_executable(name, path, BX_CHILD_PATH_SEARCH_CONTINUE_ON_ERROR, path_out) : ENOENT;
     free(standard);
+    return error;
+}
+
+int ash_external_command_find(struct ash_shell* shell, const struct ash_command_resolution* resolution, char** path_out) {
+    struct ash_command_resolution effective = ash_external_effective(shell, resolution);
+    *path_out = NULL;
+    if (effective.kind == ASH_COMMAND_EXPLICIT_PATH || effective.kind == ASH_COMMAND_HASHED_EXTERNAL) {
+        int error = bx_child_find_executable(effective.target.path, "", BX_CHILD_PATH_SEARCH_CONTINUE_ON_ERROR, path_out);
+        if (effective.kind == ASH_COMMAND_EXPLICIT_PATH || error == 0 || error == ENOMEM)
+            return error;
+    }
+    else if (effective.kind != ASH_COMMAND_PATH_SEARCH) {
+        return ENOENT;
+    }
+    return ash_external_path_find(shell, effective.command_name, effective.default_path, path_out);
+}
+
+int ash_external_command_remember(struct ash_shell* shell, const char* name) {
+    struct ash_scope* owner = ash_var_path_scope(shell);
+    if (owner == NULL)
+        return ENOENT;
+    char* found = NULL;
+    int error = ash_external_path_find(shell, name, false, &found);
+    if (error == 0 && !ash_command_cache_store(&owner->command_cache, found)) {
+        free(found);
+        return ENOMEM;
+    }
     return error;
 }
 
@@ -132,10 +162,18 @@ int ash_external_command_exec(
         return 126;
     }
 
-    switch (resolution->kind) {
+    struct ash_command_resolution effective = ash_external_effective(shell, resolution);
+    switch (effective.kind) {
         case ASH_COMMAND_PATH_SEARCH:
             return ash_external_path_search(shell, argv, resolution->command_name, resolution->default_path);
-        case ASH_COMMAND_HASHED_EXTERNAL:
+        case ASH_COMMAND_HASHED_EXTERNAL: {
+            int error = bx_child_exec_file_argv_exact(effective.target.path, argv);
+            if (error == ENOEXEC) {
+                ash_exec_error(shell, effective.target.path, error);
+                return 126;
+            }
+            return ash_external_path_search(shell, argv, effective.command_name, false);
+        }
         case ASH_COMMAND_EXPLICIT_PATH:
             return ash_external_command_exec_exact(
                 shell,

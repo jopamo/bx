@@ -44,6 +44,8 @@ const char* ash_var_get_len(
     const char* name,
     size_t length
 );
+/* Cache owner for the visible PATH, or NULL if there is no binding. */
+struct ash_scope* ash_var_path_scope(struct ash_shell* shell);
 /* Returned values are borrowed until the next mutation of that variable. */
 const char* ash_var_get(const struct ash_shell* shell, const char* name);
 const char* ash_var_get_indexed(const struct ash_shell* shell, const char* name,

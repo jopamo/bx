@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "applets/shell/ash/command_cache.h"
 #include "applets/shell/ash/scope.h"
 #include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/variables.h"
@@ -178,6 +179,7 @@ enum ash_scope_pop_result ash_scope_pop(
             link = &var->next;
         }
     }
+    ash_command_cache_clear(&removed->command_cache);
     ash_var_list_destroy(&removed->variables);
     ash_positional_frame_destroy(&removed->positionals);
     free(removed);
@@ -196,6 +198,7 @@ void ash_scope_stack_destroy(struct ash_shell* shell) {
     while (shell->scopes != NULL) {
         struct ash_scope* scope = shell->scopes;
         shell->scopes = scope->parent;
+        ash_command_cache_clear(&scope->command_cache);
         ash_var_list_destroy(&scope->variables);
         ash_positional_frame_destroy(&scope->positionals);
         free(scope);

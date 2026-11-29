@@ -6,10 +6,13 @@ struct ash_shell;
 
 /* Look up an external resolution without executing it. See bx_child_find_executable. */
 int ash_external_command_find(
-    const struct ash_shell* shell,
+    struct ash_shell* shell,
     const struct ash_command_resolution* resolution,
     char** path_out
 );
+
+/* Search afresh for a slash-free utility and remember a successful match. */
+int ash_external_command_remember(struct ash_shell* shell, const char* name);
 
 /*
  * Execute one already resolved pathname without PATH search.

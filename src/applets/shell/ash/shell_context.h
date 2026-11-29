@@ -17,7 +17,6 @@
 #include "lib/fd_transaction.h"
 
 struct ash_alias_table;
-struct ash_command_cache;
 struct ash_completion_state;
 struct ash_function;
 struct ash_history_state;
@@ -118,7 +117,6 @@ struct ash_shell {
     /* The jobs root is authoritative for all child lifecycle records. */
     struct ash_job* jobs;
     unsigned long next_job_id;
-    struct ash_command_cache* command_cache;
     struct ash_input_source* input_stack;
     struct ash_source_name* source_names;
     struct ash_source_identity* source_identities;
