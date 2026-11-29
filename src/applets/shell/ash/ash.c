@@ -2795,8 +2795,7 @@ static int ash_execute_ast_for(
         count = fields.count;
     }
     else {
-        if (!ash_positional_frame_copy(&positionals, ash_scope_positionals(shell))) {
-            ash_diag_oom(shell);
+        if (!ash_expand_positional_snapshot(shell, &positionals)) {
             status = 2;
             goto out;
         }

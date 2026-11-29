@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 struct ash_shell;
+struct ash_positional_frame;
 struct ash_word;
 struct ash_source_location;
 struct bx_text_buffer;
@@ -46,6 +47,9 @@ bool ash_expand_argument(
 );
 /* Expand one word and append its owned fields; leave earlier fields on failure. */
 bool ash_expand_argument_append(struct ash_shell* shell, const struct ash_word* word, struct ash_expanded_fields* fields);
+
+/* Snapshot the implicit for list, equivalent to expanding "$@". */
+bool ash_expand_positional_snapshot(struct ash_shell* shell, struct ash_positional_frame* output);
 
 /*
  * Expands one structured word without field splitting or pathname expansion.

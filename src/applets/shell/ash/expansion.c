@@ -1020,6 +1020,14 @@ static bool ash_expansion_refresh_state(struct ash_shell* shell) {
     return true;
 }
 
+bool ash_expand_positional_snapshot(struct ash_shell* shell, struct ash_positional_frame* output) {
+    *output = (struct ash_positional_frame){0};
+    if (!ash_expansion_refresh_state(shell)) {
+        return false;
+    }
+    return ash_positional_frame_copy(output, ash_scope_positionals(shell)) || ash_expansion_oom(shell);
+}
+
 static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, bool regex, bool* pending_escape) {
     if (!regex)
         return ash_append_pattern_span(shell, out, text, length, quoted, pending_escape);
