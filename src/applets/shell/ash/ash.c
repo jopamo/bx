@@ -391,8 +391,8 @@ static bool ash_trace_words(struct ash_shell* shell, char* const* words, size_t 
 }
 
 static bool ash_trace_prepared_command(struct ash_shell* shell, const struct ash_command* command) {
-    const struct ash_command* original = command->deferred_trace;
-    return original == NULL || ash_trace_words(shell, original->words, original->word_count);
+    const struct ash_command* original = command->trace_source;
+    return ash_trace_words(shell, original->words, original->word_count);
 }
 
 static int ash_apply_command_assignments_shell(struct ash_shell* shell, const struct ash_command* command, bool force_export, int* substitution_status) {
@@ -460,9 +460,9 @@ static bool ash_expand_command_assignments(struct ash_shell* shell, const struct
     return true;
 }
 
-static bool ash_apply_command_assignments_temporary(struct ash_shell* shell, const struct ash_command* command, bool sequential) {
+static bool ash_prepare_scoped_command(struct ash_shell* shell, const struct ash_command* command, bool sequential) {
     if (command->assignment_count == 0u) {
-        return true;
+        return ash_trace_prepared_command(shell, command);
     }
     char** values = NULL;
     size_t value_count = sequential ? 0u : command->assignment_count;
@@ -1621,7 +1621,7 @@ static int ash_execute_function(
         ash_ast_destroy(invocation_body);
         return 1;
     }
-    if (!ash_apply_command_assignments_temporary(shell, command, true)) {
+    if (!ash_prepare_scoped_command(shell, command, true)) {
         (void)ash_redirection_transaction_rollback(shell, &saved_fds);
         ash_ast_destroy(invocation_body);
         return 2;
@@ -1766,7 +1766,7 @@ static int ash_execute_builtin_current(struct ash_shell* shell, const struct ash
         }
         return 1;
     }
-    if (!(temporary_scope ? ash_apply_command_assignments_temporary(shell, command, false) : ash_trace_prepared_command(shell, command))) {
+    if (!(temporary_scope ? ash_prepare_scoped_command(shell, command, false) : ash_trace_prepared_command(shell, command))) {
         (void)ash_redirection_transaction_rollback(shell, &saved);
         return 1;
     }
@@ -1960,15 +1960,12 @@ static int ash_execute_command(
         return ash_run_foreground_child(shell, ASH_JOB_FOREGROUND_COMMAND, ASH_PROCESS_SUBSHELL, ash_commandless_child_main, &context, NULL);
     }
 
-    if (command->assignment_count == 0u && !ash_trace_words(shell, command->words, command->word_count)) {
-        return 1;
-    }
     struct ash_command_prefix prefix = {0};
     for (size_t i = 0u; i < command->word_count && prefix.state != ASH_COMMAND_PREFIX_COMPLETE; i++) {
         ash_command_prefix_add(shell, &prefix, command->words[i], i);
     }
     struct ash_command prepared = *command;
-    prepared.deferred_trace = command->assignment_count != 0u ? command : NULL;
+    prepared.trace_source = command;
     prepared.words += prefix.index;
     prepared.word_count -= prefix.index;
     prepared.regular_builtin_semantics = prefix.via_command;
