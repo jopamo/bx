@@ -25,6 +25,7 @@
 #include "awk.h"
 
 void checkdup(Node *list, Cell *item);
+static Node *builtin_node(int type, Node *args);
 int yywrap(void) { return(1); }
 
 Node	*beginloc = 0;
@@ -3707,6 +3708,15 @@ Node *notnull(Node *n)
 	}
 }
 
+static Node *builtin_node(int type, Node *args)
+{
+	if (type == FSTRTONUM && (args == NIL || args->nnext != NIL))
+		SYNTAX("strtonum requires exactly one argument");
+	if (args == NIL && type != FSTRFTIME)
+		args = rectonode();
+	return op2(BLTIN, itonp(type), args);
+}
+
 void checkdup(Node *vl, Cell *cp)	/* check if name already in list */
 {
 	char *s = cp->nval;
@@ -4712,13 +4722,13 @@ case 143:
 	{ yyval.p = op1(NOT, notnull(yystack.l_mark[0].p)); }
 break;
 case 144:
-	{ yyval.p = op2(BLTIN, itonp(yystack.l_mark[-2].i), yystack.l_mark[-2].i == FSTRFTIME ? NIL : rectonode()); }
+	{ yyval.p = builtin_node(yystack.l_mark[-2].i, NIL); }
 break;
 case 145:
-	{ yyval.p = op2(BLTIN, itonp(yystack.l_mark[-3].i), yystack.l_mark[-1].p); }
+	{ yyval.p = builtin_node(yystack.l_mark[-3].i, yystack.l_mark[-1].p); }
 break;
 case 146:
-	{ yyval.p = op2(BLTIN, itonp(yystack.l_mark[0].i), yystack.l_mark[0].i == FSTRFTIME ? NIL : rectonode()); }
+	{ yyval.p = builtin_node(yystack.l_mark[0].i, NIL); }
 break;
 case 147:
 	{ yyval.p = op2(CALL, celltonode(yystack.l_mark[-2].cp,CVAR), NIL); }

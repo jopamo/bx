@@ -28,6 +28,7 @@ THIS SOFTWARE.
 #include "awk.h"
 
 void checkdup(Node *list, Cell *item);
+static Node *builtin_node(int type, Node *args);
 int yywrap(void) { return(1); }
 
 Node	*beginloc = 0;
@@ -367,9 +368,9 @@ term:
 	| '-' term %prec UMINUS		{ $$ = op1(UMINUS, $2); }
 	| '+' term %prec UMINUS		{ $$ = op1(UPLUS, $2); }
 	| NOT term %prec UMINUS		{ $$ = op1(NOT, notnull($2)); }
-	| BLTIN '(' ')'			{ $$ = op2(BLTIN, itonp($1), $1 == FSTRFTIME ? NIL : rectonode()); }
-	| BLTIN '(' patlist ')'		{ $$ = op2(BLTIN, itonp($1), $3); }
-	| BLTIN				{ $$ = op2(BLTIN, itonp($1), $1 == FSTRFTIME ? NIL : rectonode()); }
+	| BLTIN '(' ')'			{ $$ = builtin_node($1, NIL); }
+	| BLTIN '(' patlist ')'		{ $$ = builtin_node($1, $3); }
+	| BLTIN				{ $$ = builtin_node($1, NIL); }
 	| CALL '(' ')'			{ $$ = op2(CALL, celltonode($1,CVAR), NIL); }
 	| CALL '(' patlist ')'		{ $$ = op2(CALL, celltonode($1,CVAR), $3); }
 	| CLOSE term			{ $$ = op1(CLOSE, $2); }
@@ -483,6 +484,15 @@ Node *notnull(Node *n)
 	default:
 		return op2(NE, n, nullnode);
 	}
+}
+
+static Node *builtin_node(int type, Node *args)
+{
+	if (type == FSTRTONUM && (args == NIL || args->nnext != NIL))
+		SYNTAX("strtonum requires exactly one argument");
+	if (args == NIL && type != FSTRFTIME)
+		args = rectonode();
+	return op2(BLTIN, itonp(type), args);
 }
 
 void checkdup(Node *vl, Cell *cp)	/* check if name already in list */

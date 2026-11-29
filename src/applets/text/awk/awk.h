@@ -165,6 +165,7 @@ extern Cell	*symtabloc;	/* SYMTAB */
 #define	FFLUSH	14
 #define FSTRFTIME 15
 #define FASORTI 16
+#define FSTRTONUM 17
 
 /* Node:  parse tree is made of nodes, with Cell's at bottom */
 

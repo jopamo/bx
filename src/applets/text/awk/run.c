@@ -32,6 +32,7 @@ THIS SOFTWARE.
 #include <limits.h>
 #include <math.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <time.h>
 #include <sys/types.h>
@@ -2184,6 +2185,50 @@ static Cell *sort_indices(Node *args)
 	return value;
 }
 
+static Awkfloat string_to_number(Cell *x)
+{
+	if (isnum(x))
+		return getfval(x);
+
+	const char *s = getsval(x);
+	const char *p;
+	Awkfloat value = 0;
+
+	/* Only unadorned leading zeros introduce a hex or octal string. */
+	if (s[0] == '0') {
+		if (s[1] == 'x' || s[1] == 'X') {
+			for (p = s + 2; isxdigit((unsigned char) *p); p++) {
+				int c = tolower((unsigned char) *p);
+				value = value * 16 + (c <= '9' ? c - '0' : c - 'a' + 10);
+			}
+			return value;
+		}
+		for (p = s; *p >= '0' && *p <= '7'; p++)
+			value = value * 8 + (*p - '0');
+		if (*p != '8' && *p != '9' && *p != '.' && *p != 'e' && *p != 'E')
+			return value;
+	}
+
+	while (isspace((unsigned char) *s))
+		s++;
+	p = s + (*s == '+' || *s == '-');
+	if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+		return 0;	/* strtod would accept hex after a sign or space */
+	if (*p == '.' || (*p >= '0' && *p <= '9'))
+		return strtod(s, NULL);
+	if (p != s) {
+		bool nan = strncasecmp(p, "nan", 3) == 0;
+		if (nan || strncasecmp(p, "inf", 3) == 0) {
+			p += 3;
+			while (isspace((unsigned char) *p))
+				p++;
+			if (*p == '\0')
+				return copysign(nan ? NAN : INFINITY, *s == '-' ? -1.0 : 1.0);
+		}
+	}
+	return 0;
+}
+
 Cell *bltin(Node **a, int n)	/* builtin functions. a[0] is type, a[1] is arg list */
 {
 	Cell *x, *y;
@@ -2213,6 +2258,9 @@ Cell *bltin(Node **a, int n)	/* builtin functions. a[0] is type, a[1] is arg lis
 		break;
 	case FINT:
 		modf(getfval(x), &u); break;
+	case FSTRTONUM:
+		u = string_to_number(x);
+		break;
 	case FEXP:
 		u = exp_errcheck(getfval(x));
 		break;
