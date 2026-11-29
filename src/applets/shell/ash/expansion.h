@@ -18,6 +18,7 @@ enum ash_expansion_context {
     ASH_EXPANSION_TRACE,
     /* Scalar case subject or conditional operand, not here-string data. */
     ASH_EXPANSION_COMPARISON,
+    ASH_EXPANSION_HERE_STRING,
     ASH_EXPANSION_PATTERN,
     ASH_EXPANSION_REGEX,
     /* Full assignment word, with tilde positions after '=' and unquoted ':'. */
