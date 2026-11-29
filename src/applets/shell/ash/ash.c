@@ -223,7 +223,8 @@ static void ash_command_init(struct ash_command* command) {
     command->redir_cap = 0;
 }
 
-static bool ash_command_push_word(const struct ash_shell* shell, struct ash_command* command, const char* text) {
+/* On success the command owns the word; failure leaves its owner unchanged. */
+static bool ash_command_take_word(const struct ash_shell* shell, struct ash_command* command, char** word) {
     if (command->word_count == command->word_cap) {
         size_t new_cap = (command->word_cap == 0) ? 8u : command->word_cap * 2u;
         if (command->word_cap != 0u && command->word_cap > SIZE_MAX / 2u) {
@@ -240,11 +241,8 @@ static bool ash_command_push_word(const struct ash_shell* shell, struct ash_comm
         command->word_cap = new_cap;
     }
 
-    char* word = ash_strdup_text(shell, text);
-    if (word == NULL) {
-        return false;
-    }
-    command->words[command->word_count++] = word;
+    command->words[command->word_count++] = *word;
+    *word = NULL;
     command->words[command->word_count] = NULL;
     return true;
 }
@@ -2207,9 +2205,8 @@ static enum ash_command_build_result ash_ast_simple_to_command(struct ash_shell*
         if (declaration_utility && ash_word_is_assignment(&item->value.word.syntax)) {
             char* text = NULL;
             bool expanded = ash_expand(shell, &item->value.word.syntax, ASH_EXPANSION_ASSIGNMENT, &text, &command->substitution_status);
-            bool added = expanded && ash_command_push_word(shell, command, text);
-            free(text);
-            if (!added) {
+            if (!expanded || !ash_command_take_word(shell, command, &text)) {
+                free(text);
                 ash_command_destroy(command);
                 return ASH_COMMAND_BUILD_SHELL_ERROR;
             }
@@ -2226,10 +2223,10 @@ static enum ash_command_build_result ash_ast_simple_to_command(struct ash_shell*
             return ASH_COMMAND_BUILD_SHELL_ERROR;
         }
         for (size_t j = 0u; j < fields.count; j++) {
-            if (!ash_command_push_word(
+            if (!ash_command_take_word(
                     shell,
                     command,
-                    fields.values[j]
+                    &fields.values[j]
                 )) {
                 ash_expanded_fields_destroy(&fields);
                 ash_command_destroy(command);
