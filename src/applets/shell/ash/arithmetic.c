@@ -447,8 +447,21 @@ static const char* ash_arithmetic_variable(const struct ash_shell* shell, const 
     return NULL;
 }
 
+static size_t ash_arithmetic_skip_space(const char* expression, size_t length, size_t position, const char* whitespace) {
+    while (position < length && expression[position] != '\0' && strchr(whitespace, (unsigned char)expression[position]) != NULL)
+        position++;
+    return position;
+}
+
 bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, size_t length, long* result, struct ash_arithmetic_error* diagnostic) {
     *diagnostic = (struct ash_arithmetic_error){0};
+    bool bash = ash_shell_policy_is_bash(&shell->policy);
+    const char* whitespace = bash ? " \t\n" : " \t\n\r\v\f";
+    size_t position = ash_arithmetic_skip_space(expression, length, 0u, whitespace);
+    if (bash && position == length) {
+        *result = 0;
+        return true;
+    }
     struct ash_arithmetic_stack operators;
     struct ash_arithmetic_stack values;
     ash_arithmetic_stack_init(&operators);
@@ -456,13 +469,8 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
     const char* error = NULL;
     bool operand = true;
     bool suppressed = false;
-    size_t position = 0u;
-    while (position < length && error == NULL) {
+    for (; position < length && error == NULL; position = ash_arithmetic_skip_space(expression, length, position, whitespace)) {
         unsigned char character = (unsigned char)expression[position];
-        if (strchr(" \t\n\r\v\f", character) != NULL && character != '\0') {
-            position++;
-            continue;
-        }
         if (length - position >= 2u && (character == '+' || character == '-') && expression[position + 1u] == (char)character) {
             error = "unsupported operator";
             break;
