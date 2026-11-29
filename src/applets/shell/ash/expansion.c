@@ -499,29 +499,20 @@ static bool ash_expand_part(
     );
 }
 
-static bool ash_append_pattern_span(
-    struct ash_shell* shell,
-    struct bx_text_buffer* output,
-    const char* text,
-    size_t length,
-    bool quoted
-) {
+static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buffer* output, const char* text, size_t length, bool quoted, bool* pending_escape) {
     for (size_t i = 0u; i < length; i++) {
         char character = text[i];
-        if (quoted &&
-            (character == '\\' || character == '*' ||
-             character == '?' || character == '[' ||
-             character == ']' || character == '!' ||
-             character == '^' || character == '-' ||
-             character == '.' || character == '=' ||
-             character == ':')) {
-            if (!ash_expansion_append_char(shell, output, '\\')) {
+        if (quoted && (character == '\\' || character == '*' || character == '?' || character == '[' || character == ']' || character == '!' || character == '^' || character == '-' ||
+                       character == '.' || character == '=' || character == ':')) {
+            /* A pending pattern backslash already quotes this byte. */
+            if (!*pending_escape && !ash_expansion_append_char(shell, output, '\\')) {
                 return false;
             }
         }
         if (!ash_expansion_append_char(shell, output, character)) {
             return false;
         }
+        *pending_escape = !quoted && character == '\\' && !*pending_escape;
     }
     return true;
 }
@@ -788,6 +779,7 @@ struct ash_operand_frame {
     /* Innermost active private capture for this frame, or SIZE_MAX to emit. */
     size_t capture_index;
     struct bx_text_buffer capture;
+    bool capture_escape;
     struct bx_text_buffer snapshot;
     bool longest;
 };
@@ -938,7 +930,7 @@ static bool ash_operand_capture(struct ash_shell* shell, struct ash_operand_fram
     }
     struct ash_operand_frame* owner = &frames->values[index];
     if (owner->action == ASH_OPERAND_REMOVE_PREFIX || owner->action == ASH_OPERAND_REMOVE_SUFFIX) {
-        return ash_append_pattern_span(shell, &owner->capture, text, length, quoted);
+        return ash_append_pattern_span(shell, &owner->capture, text, length, quoted, &owner->capture_escape);
     }
     return ash_expansion_append_span(shell, &owner->capture, text, length);
 }
@@ -1028,10 +1020,9 @@ static bool ash_expansion_refresh_state(struct ash_shell* shell) {
     return true;
 }
 
-static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out,
-                                  const char* text, size_t length, bool quoted, bool regex) {
+static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, bool regex, bool* pending_escape) {
     if (!regex)
-        return ash_append_pattern_span(shell, out, text, length, quoted);
+        return ash_append_pattern_span(shell, out, text, length, quoted, pending_escape);
     for (size_t i = 0; i < length; i++) {
         if (quoted && strchr("\\.^$[]()|*+?{}", text[i]) != NULL &&
             !ash_expansion_append_char(shell, out, '\\'))
@@ -1052,6 +1043,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         return false;
     }
     bool regex = context == ASH_EXPANSION_REGEX;
+    bool pattern_escape = false;
     bool literal_substitutions = context == ASH_EXPANSION_PROMPT && !ash_shell_policy_allows_prompt_substitutions(&shell->policy);
     struct ash_operand_frames frames;
     ash_operand_frames_init(&frames, word, context == ASH_EXPANSION_ASSIGNMENT);
@@ -1066,7 +1058,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
                 goto fail;
             }
             bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_span(shell, result_value, prefix.value, prefix.value_length)) &&
-                                                            (result_pattern == NULL || ash_append_match_span(shell, result_pattern, prefix.value, prefix.value_length, true, regex)) &&
+                                                            (result_pattern == NULL || ash_append_match_span(shell, result_pattern, prefix.value, prefix.value_length, true, regex, &pattern_escape)) &&
                                                             ash_operand_capture(shell, &frames, prefix.value, prefix.value_length, true));
             free(prefix.owned);
             if (!prefix_appended) {
@@ -1080,7 +1072,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             bool appended = ash_operand_frames_complete(shell, &frames, &completion);
             if (appended && completion.produced && frames.values[frames.count - 1u].capture_index == SIZE_MAX) {
                 appended = (value == NULL || ash_expansion_append_span(shell, value, completion.text, completion.length)) &&
-                           (pattern == NULL || ash_append_match_span(shell, pattern, completion.text, completion.length, completion.quoted, regex));
+                           (pattern == NULL || ash_append_match_span(shell, pattern, completion.text, completion.length, completion.quoted, regex, &pattern_escape));
             }
             bx_text_buffer_destroy(&completion.owned);
             if (!appended) {
@@ -1116,11 +1108,12 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             goto fail;
         }
         if (selection.kind != ASH_PARAMETER_UNMODIFIED) {
-            bool appended = selection.kind == ASH_PARAMETER_SELECTED_WORD
-                                ? ash_operand_frames_push(shell, &frames, &selection)
-                                : ((result_value == NULL || ash_expansion_append_span(shell, result_value, selection.value.data, selection.value.length)) &&
-                                   (result_pattern == NULL || ash_append_match_span(shell, result_pattern, selection.value.data, selection.value.length, ash_word_part_is_quoted(part), regex)) &&
-                                   ash_operand_capture(shell, &frames, selection.value.data, selection.value.length, ash_word_part_is_quoted(part)));
+            bool appended =
+                selection.kind == ASH_PARAMETER_SELECTED_WORD
+                    ? ash_operand_frames_push(shell, &frames, &selection)
+                    : ((result_value == NULL || ash_expansion_append_span(shell, result_value, selection.value.data, selection.value.length)) &&
+                       (result_pattern == NULL || ash_append_match_span(shell, result_pattern, selection.value.data, selection.value.length, ash_word_part_is_quoted(part), regex, &pattern_escape)) &&
+                       ash_operand_capture(shell, &frames, selection.value.data, selection.value.length, ash_word_part_is_quoted(part)));
             ash_parameter_selection_destroy(&selection);
             if (!appended) {
                 goto fail;
@@ -1135,7 +1128,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         }
 
         bool appended = (result_value == NULL || ash_expansion_append_span(shell, result_value, component.data, component.length)) &&
-                        (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex)) &&
+                        (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex, &pattern_escape)) &&
                         ash_operand_capture(shell, &frames, component.data, component.length, ash_word_part_is_quoted(part));
         bx_text_buffer_destroy(&component);
         if (!appended) {
@@ -1466,6 +1459,7 @@ static bool ash_expansion_components_push(struct ash_shell* shell, struct ash_ex
 struct ash_split_candidate {
     struct bx_text_buffer value;
     struct bx_text_buffer pattern;
+    bool pattern_escape;
     bool present;
     bool whitespace;
 };
@@ -1479,13 +1473,14 @@ static bool ash_split_candidate_emit(struct ash_shell* shell, struct ash_split_c
     }
     bx_text_buffer_clear(&candidate->value);
     bx_text_buffer_clear(&candidate->pattern);
+    candidate->pattern_escape = false;
     candidate->present = false;
     candidate->whitespace = false;
     return true;
 }
 
 static bool ash_split_candidate_append(struct ash_shell* shell, struct ash_split_candidate* candidate, bool pattern, const char* text, size_t length, bool quoted) {
-    if (!ash_expansion_append_span(shell, &candidate->value, text, length) || (pattern && !ash_append_pattern_span(shell, &candidate->pattern, text, length, quoted))) {
+    if (!ash_expansion_append_span(shell, &candidate->value, text, length) || (pattern && !ash_append_pattern_span(shell, &candidate->pattern, text, length, quoted, &candidate->pattern_escape))) {
         return false;
     }
     candidate->present = true;
