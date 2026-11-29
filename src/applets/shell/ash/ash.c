@@ -3255,6 +3255,23 @@ static int ash_report_invocation_error(
     return 2;
 }
 
+static int ash_prepare_stdin(bool terminal) {
+    int flags = fcntl(STDIN_FILENO, F_GETFL);
+    if (flags < 0)
+        return errno == EBADF ? 0 : errno;
+    if ((flags & O_NONBLOCK) == 0 || (flags & O_ACCMODE) == O_WRONLY)
+        return 0;
+    if (!terminal) {
+        struct stat st;
+        if (fstat(STDIN_FILENO, &st) != 0)
+            return errno;
+        if (!S_ISFIFO(st.st_mode))
+            return 0;
+    }
+    /* POSIX sh leaves this change on the shared open file description. */
+    return bx_fd_set_nonblocking(STDIN_FILENO, false) == 0 ? 0 : errno;
+}
+
 static int ash_run_invocation(const struct ash_invocation* invocation, const struct ash_privilege_plan* privilege, struct ash_locale_scope* locale) {
     const char* progname = invocation->progname;
     struct ash_interactive_state interactive;
@@ -3331,6 +3348,14 @@ static int ash_run_invocation(const struct ash_invocation* invocation, const str
         return 2;
     }
 
+    if (ash_shell_policy_has(&shell.policy, ASH_SHELL_POLICY_POSIX)) {
+        int error = ash_prepare_stdin((interactive.terminal_attachments & ASH_TERMINAL_STANDARD_INPUT) != 0u);
+        if (error != 0) {
+            ash_exec_error(&shell, "standard input", error);
+            ash_shell_context_release_owned(&shell);
+            return 1;
+        }
+    }
     int signal_error = ash_traps_enter_signals(&shell);
     if (signal_error != 0) {
         ash_exec_error(&shell, "signal startup", signal_error);
