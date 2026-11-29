@@ -284,7 +284,7 @@ static int ash_input_execute_current(
         if (prompt && ash_trap_signal_wait_readable(shell, fileno(shell->input_stack->source.file.stream), NULL) < 0) {
             if (errno == EINTR) {
                 char* action = NULL;
-                if (ash_trap_signal_prepare(shell, &action)) {
+                if (ash_trap_signal_prepare(shell, &action, true)) {
                     /* Top-level interactive signal traps are not user-installable. */
                     assert(action == NULL);
                     if (ash_control_consume_unit_discard(shell, &status)) {

@@ -301,7 +301,7 @@ int ash_trap_signal_set(struct ash_shell* shell, int number, const char* action)
     return 0;
 }
 
-bool ash_trap_signal_prepare(struct ash_shell* shell, char** action) {
+bool ash_trap_signal_prepare(struct ash_shell* shell, char** action, bool editing) {
     assert(ash_traps_invariants(shell));
     *action = NULL;
     struct ash_trap_table* table = shell->traps;
@@ -314,7 +314,10 @@ bool ash_trap_signal_prepare(struct ash_shell* shell, char** action) {
         return true;
     struct ash_signal_trap* entry = &table->signals->entries[number];
     if (number == SIGINT && table->signals->interactive_interrupt) {
-        ash_control_discard_unit(shell, 128 + SIGINT);
+        /* POSIX sh catches SIGINT outside line editing without acting on it.
+         * An explicit wait still returns its interrupt status separately. */
+        if (editing || !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX))
+            ash_control_discard_unit(shell, 128 + SIGINT);
         return true;
     }
     assert(entry->enabled && entry->action != NULL);

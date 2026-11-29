@@ -36,7 +36,7 @@ bool ash_trap_signal_supported(const struct ash_shell* shell, int number, const 
 const char* ash_trap_signal_action(const struct ash_shell* shell, int number);
 int ash_trap_signal_set(struct ash_shell* shell, int number, const char* action);
 /* Copy one pending action independently of replacements during dispatch. */
-bool ash_trap_signal_prepare(struct ash_shell* shell, char** action);
+bool ash_trap_signal_prepare(struct ash_shell* shell, char** action, bool editing);
 void ash_trap_signal_finish(struct ash_shell* shell);
 int ash_trap_signal_wait_child(struct ash_shell* shell, pid_t pid, int* number);
 int ash_trap_signal_wait_readable(struct ash_shell* shell, int fd, const struct timespec* timeout);

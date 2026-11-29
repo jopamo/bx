@@ -100,7 +100,7 @@ static int ash_dispatch_signal_traps(struct ash_shell* shell, int status) {
         return status;
     for (;;) {
         char* action = NULL;
-        if (!ash_trap_signal_prepare(shell, &action)) {
+        if (!ash_trap_signal_prepare(shell, &action, false)) {
             if (errno == ENOMEM)
                 ash_diag_oom(shell);
             else
