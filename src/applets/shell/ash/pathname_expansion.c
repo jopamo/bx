@@ -412,16 +412,16 @@ static int ash_pathname_finish(
     struct ash_pathname_matches* matches
 ) {
     struct stat status;
-    if (plan->trailing_separator[0] != '\0') {
-        if (stat(prefix, &status) != 0) {
-            return ash_pathname_resource_error(errno) ? -1 : 0;
-        }
-        if (!S_ISDIR(status.st_mode)) {
-            return 0;
-        }
-    }
-    else if (lstat(prefix, &status) != 0) {
+    bool directory = plan->trailing_separator[0] != '\0';
+    int result;
+    do {
+        result = directory ? stat(prefix, &status) : lstat(prefix, &status);
+    } while (result != 0 && errno == EINTR);
+    if (result != 0) {
         return ash_pathname_resource_error(errno) ? -1 : 0;
+    }
+    if (directory && !S_ISDIR(status.st_mode)) {
+        return 0;
     }
 
     char* path = ash_pathname_join(
