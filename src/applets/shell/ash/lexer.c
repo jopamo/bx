@@ -1878,25 +1878,59 @@ static bool ash_single_parameter_byte(char ch) {
     return (ch >= '0' && ch <= '9') || (ch != '\0' && strchr("@*#?-$!", ch) != NULL);
 }
 
-/* Look through inner quotes without committing the quote state or source
- * position unless the resulting byte belongs to this parameter. */
+/* Probe on a local cursor: a quote may belong to the following part. */
+static char ash_lexer_operand_parameter_byte(const struct ash_lexer* lexer, size_t* position, bool* quoted) {
+    char ch = ash_lexer_peek_logical_at(lexer, position);
+    while (ch == '"') {
+        *quoted = !*quoted;
+        ++*position;
+        ch = ash_lexer_peek_logical_at(lexer, position);
+    }
+    if (*quoted && ch == '\\' && *position + 1u < lexer->length) {
+        ch = lexer->input[++*position];
+        if (ch == '$')
+            return '\0';
+    }
+    return ch;
+}
+
 static bool ash_lexer_bridge_operand_parameter(struct ash_lexer* lexer, bool* inner_quote, bool first) {
     size_t position = lexer->offset;
     bool quoted = *inner_quote;
-    char ch = ash_lexer_peek_logical_at(lexer, &position);
-    while (ch == '"') {
-        quoted = !quoted;
-        position++;
-        ch = ash_lexer_peek_logical_at(lexer, &position);
-    }
-    if (quoted && ch == '\\' && position + 1u < lexer->length) {
-        ch = lexer->input[++position];
-        if (ch == '$')
-            return false;
-    }
+    char ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
     if (!(first ? ash_is_name_start((unsigned char)ch) || ash_single_parameter_byte(ch) : ash_is_name_char((unsigned char)ch)))
         return false;
     ash_lexer_advance_count(lexer, position - lexer->offset);
+    *inner_quote = quoted;
+    return true;
+}
+
+/* A brace exposed by quote removal can enclose a simple reference. Do
+ * not consume an operator word here: it needs its own quote context. */
+static bool ash_lexer_bridge_braced_reference(struct ash_lexer* lexer, bool* inner_quote) {
+    size_t position = lexer->offset;
+    bool quoted = *inner_quote;
+    if (ash_lexer_operand_parameter_byte(lexer, &position, &quoted) != '{')
+        return false;
+    position++;
+    char ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
+    if (ch == '#') {
+        position++;
+        ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
+    }
+    if (ash_is_name_char((unsigned char)ch)) {
+        do {
+            position++;
+            ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
+        } while (ash_is_name_char((unsigned char)ch));
+    }
+    else if (ash_single_parameter_byte(ch)) {
+        position++;
+        ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
+    }
+    if (ch != '}')
+        return false;
+    ash_lexer_advance_count(lexer, position + 1u - lexer->offset);
     *inner_quote = quoted;
     return true;
 }
@@ -1933,23 +1967,17 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
     char ch = ash_lexer_peek_logical(lexer, 0u);
     /* In a here-document, removing inner quotes can expose the first
      * byte too. Ordinary quoted words have separate $"..." semantics. */
-    bool joined = operand_inner_quote != NULL && lexer->here_document_source && (ch == '"' || ch == '\\') && ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, true);
+    bool document_bridge = operand_inner_quote != NULL && lexer->here_document_source && (ch == '"' || ch == '\\');
+    bool joined = document_bridge && ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, true);
     if (joined)
         ch = ash_lexer_peek_logical(lexer, 0u);
     bool named = ash_is_name_start((unsigned char)ch);
     if (!named && !ash_single_parameter_byte(ch)) {
-        return ash_word_append_span(
-            word,
-            ASH_WORD_TEXT,
-            quote,
-            location,
-            "$",
-            1u
-        ) == 0 ? ASH_LEXER_TOKEN :
-            ash_lexer_fail(lexer, ASH_LEXER_ERROR, location, "out of memory");
+        if (!document_bridge || !ash_lexer_bridge_braced_reference(lexer, operand_inner_quote))
+            return ash_word_append_span(word, ASH_WORD_TEXT, quote, location, "$", 1u) == 0 ? ASH_LEXER_TOKEN : ash_lexer_fail(lexer, ASH_LEXER_ERROR, location, "out of memory");
+        joined = true;
     }
-
-    if (named) {
+    else if (named) {
         for (;;) {
             do {
                 (void)ash_lexer_advance_logical(lexer);
