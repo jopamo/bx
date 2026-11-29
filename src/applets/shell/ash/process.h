@@ -113,6 +113,7 @@ int ash_job_start_process(
     enum ash_process_role role,
     ash_child_callback callback,
     void* user_data,
+    ash_child_callback prepare,
     size_t* process_index
 );
 bool ash_job_commit(

@@ -488,7 +488,7 @@ static void bx_init_reload(struct bx_init_runtime *runtime) {
             (void)kill(action->pid, SIGTERM);
     }
 #if BX_INIT_FEATURE_KILL_DELAY
-    (void)bx_child_fork_callback_start(bx_init_kill_removed_after_delay, runtime, BX_CHILD_SIGNALS_INHERIT);
+    (void)bx_child_fork_callback_start(bx_init_kill_removed_after_delay, runtime, BX_CHILD_SIGNALS_INHERIT, NULL);
 #endif
 #endif
 

@@ -983,7 +983,7 @@ rsync_listen(struct sess *sess, rsync_client_handler *handler)
 			}
 
 			(void)bx_child_fork_callback_start(listener_handle_client,
-			    &client, BX_CHILD_SIGNALS_INHERIT);
+			    &client, BX_CHILD_SIGNALS_INHERIT, NULL);
 			close(client.fd);
 		}
 	}

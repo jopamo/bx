@@ -1735,7 +1735,7 @@ static int ash_run_foreground_child(struct ash_shell* shell,
         return 1;
     }
     size_t process_index;
-    if (ash_job_start_process(job, process_role, callback, user_data, &process_index) != 0) {
+    if (ash_job_start_process(job, process_role, callback, user_data, NULL, &process_index) != 0) {
         int error = errno;
         ash_job_abort(job);
         if (inherited_redirections != NULL) {
@@ -1909,29 +1909,28 @@ struct ash_substitution_child_context {
 };
 
 static int ash_child_move_fd(struct ash_shell* shell, int source, int target) {
-    if (source == target) {
-        if (bx_fd_set_cloexec(source, false) < 0) {
-            ash_exec_error(shell, "fcntl", errno);
-            return -1;
+    int moved = source == target ? bx_fd_set_cloexec(source, false) : bx_fd_dup2_exact(source, target);
+    if (moved < 0) {
+        if (shell != NULL) {
+            ash_exec_error(shell, source == target ? "fcntl" : "dup2", errno);
         }
+        return -1;
     }
-    else {
-        if (bx_fd_dup2_exact(source, target) < 0) {
-            ash_exec_error(shell, "dup2", errno);
-            return -1;
-        }
+    if (source != target) {
         close(source);
     }
     return 0;
 }
 
-static int ash_substitution_child_main(void* user_data) {
+static int ash_substitution_child_prepare(void* user_data) {
     struct ash_substitution_child_context* context = user_data;
     close(context->read_fd);
-    if (ash_child_move_fd(context->shell, context->write_fd, STDOUT_FILENO) != 0) {
-        return 1;
-    }
+    /* The parent reports preparation failure before publishing any output. */
+    return ash_child_move_fd(NULL, context->write_fd, STDOUT_FILENO);
+}
 
+static int ash_substitution_child_main(void* user_data) {
+    struct ash_substitution_child_context* context = user_data;
     struct ash_shell* child = context->shell;
     ash_shell_context_detach_after_fork(child);
     child->options &= ~ASH_SHELL_OPTION_VERBOSE;
@@ -1982,13 +1981,14 @@ static bool ash_command_substitute(
             ASH_PROCESS_COMMAND_SUBSTITUTION,
             ash_substitution_child_main,
             &context,
+            ash_substitution_child_prepare,
             &process_index
         ) != 0) {
         int error = errno;
         close(pipe_fds[0]);
         close(pipe_fds[1]);
         ash_job_abort(job);
-        ash_exec_error(shell, "fork", error);
+        ash_exec_error(shell, "command substitution launch", error);
         return false;
     }
     (void)process_index;
@@ -2498,6 +2498,7 @@ static int ash_execute_ast_pipeline_forked(
                 ASH_PROCESS_PIPELINE_MEMBER,
                 ash_pipeline_child_main,
                 &context,
+                NULL,
                 &process_index
             ) != 0) {
             int error = errno;
@@ -2651,6 +2652,7 @@ static int ash_execute_ast_async(
             ASH_PROCESS_ASYNC_COMMAND,
             ash_async_child_main,
             &context,
+            NULL,
             &process_index
         ) != 0) {
         int error = errno;

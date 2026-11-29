@@ -391,6 +391,7 @@ int ash_job_start_process(
     enum ash_process_role role,
     ash_child_callback callback,
     void* user_data,
+    ash_child_callback prepare,
     size_t* process_index
 ) {
     if (callback == NULL || process_index == NULL) {
@@ -402,7 +403,7 @@ int ash_job_start_process(
     }
     enum bx_child_callback_signals signals =
         job->kind == ASH_JOB_ASYNC && (job->owner->options & ASH_SHELL_OPTION_MONITOR) == 0u ? BX_CHILD_SIGNALS_RESET_CAUGHT_IGNORE_INT_QUIT : BX_CHILD_SIGNALS_RESET_CAUGHT;
-    pid_t pid = bx_child_fork_callback_start(callback, user_data, signals);
+    pid_t pid = bx_child_fork_callback_start(callback, user_data, signals, prepare);
     if (pid < 0) {
         ash_job_remove_last_process(job);
         assert(ash_jobs_invariants(job->owner));

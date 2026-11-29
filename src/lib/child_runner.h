@@ -182,10 +182,12 @@ enum bx_child_callback_signals {
  * before callback entry. Ignored dispositions and the caller's mask survive.
  * IGNORE_INT_QUIT also ignores SIGINT/SIGQUIT before restoring that mask and
  * reporting child setup to the parent.
+ * An optional prepare hook runs with signals blocked before callback entry;
+ * it returns zero on success or nonzero with errno on failure.
  * Setup failure returns -1 with errno and reaps the child without entry.
  */
 int bx_child_fork_callback_wait(bx_child_fork_callback callback, void* user, enum bx_child_callback_signals signals, int* status_out);
-pid_t bx_child_fork_callback_start(bx_child_fork_callback callback, void* user, enum bx_child_callback_signals signals);
+pid_t bx_child_fork_callback_start(bx_child_fork_callback callback, void* user, enum bx_child_callback_signals signals, bx_child_setup_hook prepare);
 /*
  * Fork a daemon/session child without imposing callback or wait policy.
  * Returns the child pid in the parent, zero in the new session leader, and

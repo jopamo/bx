@@ -398,16 +398,17 @@ static void bx_child_setup_abort(int fd, pid_t pid, int error) {
     errno = error;
 }
 
-pid_t bx_child_fork_callback_start(bx_child_fork_callback callback, void* user, enum bx_child_callback_signals signals) {
+pid_t bx_child_fork_callback_start(bx_child_fork_callback callback, void* user, enum bx_child_callback_signals signals, bx_child_setup_hook prepare) {
     if (!callback || (signals != BX_CHILD_SIGNALS_INHERIT && signals != BX_CHILD_SIGNALS_RESET_CAUGHT && signals != BX_CHILD_SIGNALS_RESET_CAUGHT_IGNORE_INT_QUIT)) {
         errno = EINVAL;
         return -1;
     }
 
     bool prepare_signals = signals != BX_CHILD_SIGNALS_INHERIT;
+    bool setup_required = prepare_signals || prepare != NULL;
     int setup[2] = {-1, -1};
     sigset_t original_mask;
-    if (prepare_signals) {
+    if (setup_required) {
         if (bx_fd_socketpair_cloexec(AF_UNIX, SOCK_STREAM, 0, setup) < 0)
             return -1;
         if (bx_child_internal_fd_pair(setup) < 0)
@@ -426,7 +427,7 @@ pid_t bx_child_fork_callback_start(bx_child_fork_callback callback, void* user, 
     pid_t pid = fork();
     if (pid < 0) {
         int error = errno;
-        if (prepare_signals) {
+        if (setup_required) {
             (void)sigprocmask(SIG_SETMASK, &original_mask, NULL);
             close(setup[0]);
             close(setup[1]);
@@ -435,12 +436,17 @@ pid_t bx_child_fork_callback_start(bx_child_fork_callback callback, void* user, 
         return -1;
     }
     if (pid == 0) {
-        if (prepare_signals) {
+        if (setup_required) {
             close(setup[0]);
-            int error = bx_child_reset_caught_signal_handlers();
+            int error = prepare_signals ? bx_child_reset_caught_signal_handlers() : 0;
             if (!error && signals == BX_CHILD_SIGNALS_RESET_CAUGHT_IGNORE_INT_QUIT) {
                 struct sigaction ignored = {.sa_handler = SIG_IGN};
                 if (sigemptyset(&ignored.sa_mask) < 0 || sigaction(SIGINT, &ignored, NULL) < 0 || sigaction(SIGQUIT, &ignored, NULL) < 0)
+                    error = errno != 0 ? errno : EIO;
+            }
+            if (!error && prepare != NULL) {
+                errno = 0;
+                if (prepare(user) != 0)
                     error = errno != 0 ? errno : EIO;
             }
             if (!error && sigprocmask(SIG_SETMASK, &original_mask, NULL) < 0)
@@ -453,7 +459,7 @@ pid_t bx_child_fork_callback_start(bx_child_fork_callback callback, void* user, 
         int status = callback(user);
         _exit(status >= 0 && status <= 255 ? status : 255);
     }
-    if (prepare_signals) {
+    if (setup_required) {
         close(setup[1]);
         if (sigprocmask(SIG_SETMASK, &original_mask, NULL) < 0) {
             int error = errno;
@@ -489,7 +495,7 @@ pid_t bx_child_fork_session_leader(void) {
 }
 
 int bx_child_fork_callback_wait(bx_child_fork_callback callback, void* user, enum bx_child_callback_signals signals, int* status_out) {
-    pid_t pid = bx_child_fork_callback_start(callback, user, signals);
+    pid_t pid = bx_child_fork_callback_start(callback, user, signals, NULL);
     if (pid < 0)
         return -1;
 
