@@ -525,6 +525,18 @@ static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buff
     return true;
 }
 
+static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, bool regex, bool* pending_escape) {
+    if (!regex)
+        return ash_append_pattern_span(shell, out, text, length, quoted, pending_escape);
+    for (size_t i = 0; i < length; i++) {
+        if (quoted && strchr("\\.^$[]()|*+?{}", text[i]) != NULL && !ash_expansion_append_char(shell, out, '\\'))
+            return false;
+        if (!ash_expansion_append_char(shell, out, text[i]))
+            return false;
+    }
+    return true;
+}
+
 struct ash_tilde_prefix {
     const char* value;
     char* owned;
@@ -803,25 +815,32 @@ struct ash_operand_frame {
     bool longest;
 };
 
-/* Actual assignments have one scalar destination. For ordinary arguments
- * retain separate quote provenance for each directory replacement. */
-static bool ash_assignment_span(struct ash_shell* shell, struct bx_text_buffer* value, struct ash_expansion_components* components, const char* text, size_t length, bool quoted) {
+static bool ash_bash_assignment_tildes(const struct ash_shell* shell, const struct ash_word* word) {
+    return ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) && ash_word_is_assignment(word);
+}
+
+/* Exactly one destination: scalar, encoded comparison pattern, or fields. */
+struct ash_assignment_output {
+    struct bx_text_buffer* buffer;
+    struct ash_expansion_components* components;
+    bool* pattern_escape;
+    bool regex;
+};
+
+static bool ash_assignment_span(struct ash_shell* shell, const struct ash_assignment_output* output, const char* text, size_t length, bool quoted) {
     if (length == 0u && !quoted)
         return true;
-    if (value != NULL)
-        return ash_expansion_append_span(shell, value, text, length);
+    if (output->pattern_escape != NULL)
+        return ash_append_match_span(shell, output->buffer, text, length, quoted, output->regex, output->pattern_escape);
+    if (output->buffer != NULL)
+        return ash_expansion_append_span(shell, output->buffer, text, length);
     struct bx_text_buffer span = {0};
-    bool ok = ash_expansion_append_span(shell, &span, text, length) && ash_expansion_components_push(shell, components, &span, false, quoted, false);
+    bool ok = ash_expansion_append_span(shell, &span, text, length) && ash_expansion_components_push(shell, output->components, &span, false, quoted, false);
     bx_text_buffer_destroy(&span);
     return ok;
 }
 
-static bool ash_expand_assignment_text(struct ash_shell* shell,
-                                       struct ash_operand_frame* frame,
-                                       const struct ash_word_part* part,
-                                       bool word_end,
-                                       struct bx_text_buffer* value,
-                                       struct ash_expansion_components* components) {
+static bool ash_expand_assignment_text(struct ash_shell* shell, struct ash_operand_frame* frame, const struct ash_word_part* part, bool word_end, const struct ash_assignment_output* output) {
     struct ash_word_part remainder = *part;
     size_t start = 0u;
     if (!frame->value_started) {
@@ -839,8 +858,7 @@ static bool ash_expand_assignment_text(struct ash_shell* shell,
                 return false;
             if (prefix.value != NULL) {
                 size_t position = part->length - remainder.length;
-                bool appended = ash_assignment_span(shell, value, components, part->text + start, position - start, false) &&
-                                ash_assignment_span(shell, value, components, prefix.value, prefix.value_length, true);
+                bool appended = ash_assignment_span(shell, output, part->text + start, position - start, false) && ash_assignment_span(shell, output, prefix.value, prefix.value_length, true);
                 free(prefix.owned);
                 if (!appended)
                     return false;
@@ -855,7 +873,7 @@ static bool ash_expand_assignment_text(struct ash_shell* shell,
         remainder.length -= length;
         frame->tilde_position = colon != NULL;
     }
-    return ash_assignment_span(shell, value, components, part->text + start, part->length - start, false);
+    return ash_assignment_span(shell, output, part->text + start, part->length - start, false);
 }
 
 struct ash_operand_frames {
@@ -1122,19 +1140,6 @@ bool ash_expand_positional_snapshot(struct ash_shell* shell, struct ash_position
     return ash_positional_frame_copy(output, ash_scope_positionals(shell)) || ash_expansion_oom(shell);
 }
 
-static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, bool regex, bool* pending_escape) {
-    if (!regex)
-        return ash_append_pattern_span(shell, out, text, length, quoted, pending_escape);
-    for (size_t i = 0; i < length; i++) {
-        if (quoted && strchr("\\.^$[]()|*+?{}", text[i]) != NULL &&
-            !ash_expansion_append_char(shell, out, '\\'))
-            return false;
-        if (!ash_expansion_append_char(shell, out, text[i]))
-            return false;
-    }
-    return true;
-}
-
 static bool ash_parameter_is(const struct ash_word_part* part, char parameter) {
     return part->kind == ASH_WORD_PARAMETER && ((part->length == 2u && part->text[0] == '$' && part->text[1] == parameter) ||
                                                 (part->length == 4u && part->text[0] == '$' && part->text[1] == '{' && part->text[2] == parameter && part->text[3] == '}'));
@@ -1354,7 +1359,9 @@ static bool ash_expand_buffers(struct ash_shell* shell,
     bool pattern_escape = false;
     bool literal_substitutions = context == ASH_EXPANSION_TRACE || (context == ASH_EXPANSION_PROMPT && !ash_shell_policy_allows_prompt_substitutions(&shell->policy));
     struct ash_operand_frames frames;
-    ash_operand_frames_init(&frames, word, context == ASH_EXPANSION_ASSIGNMENT);
+    bool comparison = context == ASH_EXPANSION_COMPARISON || context == ASH_EXPANSION_PATTERN || regex;
+    ash_operand_frames_init(&frames, word, context == ASH_EXPANSION_ASSIGNMENT || (comparison && ash_bash_assignment_tildes(shell, word)));
+    struct ash_assignment_output assignment_output = {.buffer = pattern != NULL ? pattern : value, .pattern_escape = pattern != NULL ? &pattern_escape : NULL, .regex = regex};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
         const struct ash_word* active_word = ash_operand_frame_word(frame);
@@ -1399,7 +1406,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         size_t index = frame->index++;
         const struct ash_word_part* part = &active_word->parts[index];
         if (frame->assignment && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
-            if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, value, NULL)) {
+            if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, &assignment_output)) {
                 goto fail;
             }
             continue;
@@ -2073,8 +2080,8 @@ static bool ash_part_requires_splitting(const struct ash_word_part* part) {
 static bool ash_collect_components(struct ash_shell* shell, const struct ash_word* word, struct ash_expansion_components* components, int* substitution_status) {
     struct bx_text_buffer component = {0};
     struct ash_operand_frames frames;
-    bool assignment = ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) && ash_word_is_assignment(word);
-    ash_operand_frames_init(&frames, word, assignment);
+    ash_operand_frames_init(&frames, word, ash_bash_assignment_tildes(shell, word));
+    struct ash_assignment_output assignment_output = {.components = components};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
         const struct ash_word* active_word = ash_operand_frame_word(frame);
@@ -2111,7 +2118,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         size_t index = frame->index++;
         const struct ash_word_part* part = &active_word->parts[index];
         if (frame->assignment && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
-            if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, NULL, components))
+            if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, &assignment_output))
                 goto fail;
             continue;
         }

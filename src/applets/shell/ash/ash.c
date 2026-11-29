@@ -2947,12 +2947,7 @@ static int ash_execute_ast_case_body(
     const struct ash_ast* node
 ) {
     char* subject = NULL;
-    if (!ash_expand_word(
-            shell,
-            &node->value.case_command.subject.syntax,
-            &subject,
-            NULL
-        )) {
+    if (!ash_expand(shell, &node->value.case_command.subject.syntax, ASH_EXPANSION_COMPARISON, &subject, NULL)) {
         return 2;
     }
 
@@ -3079,7 +3074,7 @@ static int ash_execute_condition(struct ash_shell* shell, const struct ash_condi
             return 2;
     }
     char* value = NULL;
-    if (!ash_expand_word(shell, word, &value, NULL))
+    if (!ash_expand(shell, word, ASH_EXPANSION_COMPARISON, &value, NULL))
         return 2;
     if (condition->kind == ASH_CONDITION_BINARY &&
         condition->value.binary.operator == ASH_CONDITION_STRING_REGEX) {
