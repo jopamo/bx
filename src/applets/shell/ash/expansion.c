@@ -637,8 +637,6 @@ static bool ash_bash_colon_component(const struct ash_word* word, bool mixed, si
 
 static bool ash_leading_tilde(struct ash_shell* shell, const struct ash_word* word, bool mixed, struct ash_tilde_prefix* prefix) {
     *prefix = (struct ash_tilde_prefix){0};
-    if (word->count == 0u)
-        return true;
     const struct ash_word_part* part = &word->parts[0];
     size_t end = 0u, offset = 0u;
     bool component = ash_shell_policy_is_bash(&shell->policy) && ash_bash_colon_component(word, mixed, &end, &offset);
@@ -1210,6 +1208,16 @@ static const struct ash_word* ash_operand_frame_word(const struct ash_operand_fr
     return frame->borrowed != NULL ? frame->borrowed : &frame->owned;
 }
 
+static bool ash_operand_leading_tilde(struct ash_shell* shell, const struct ash_operand_frame* frame, const struct ash_word* word, bool ordinary, struct ash_tilde_prefix* prefix) {
+    if (frame->colon_tildes || word->count == 0u)
+        return true;
+    /* In ${v:=word}, ':' can end a leading Bash tilde prefix, but does not
+     * protect what follows or introduce a second prefix in the operand. */
+    if (ordinary && frame->action == ASH_OPERAND_ASSIGN && !frame->result_quoted && ash_shell_policy_is_bash(&shell->policy))
+        return ash_tilde_prefix_expand(shell, &word->parts[0], word->count == 1u, true, prefix);
+    return ash_leading_tilde(shell, word, ordinary && frame->capture_index == SIZE_MAX, prefix);
+}
+
 /* Consume the leading tilde cursor once; only a text suffix may be partial. */
 static const struct ash_word_part* ash_operand_next_part(struct ash_operand_frame* frame, const struct ash_word* word, struct ash_word_part* suffix) {
     const struct ash_word_part* part = &word->parts[frame->index++];
@@ -1504,7 +1512,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
                 (frame->capture_index == SIZE_MAX || frames.values[frame->capture_index].action == ASH_OPERAND_ASSIGN))
                 ash_operand_start_tildes(frame, ASH_TILDE_IN_VALUE);
             struct ash_tilde_prefix prefix = {0};
-            if (!frame->colon_tildes && !ash_leading_tilde(shell, active_word, comparison && frame->capture_index == SIZE_MAX, &prefix)) {
+            if (!ash_operand_leading_tilde(shell, frame, active_word, comparison || assignment_scalar, &prefix)) {
                 goto fail;
             }
             bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_span(shell, result_value, prefix.value, prefix.value_length)) &&
@@ -2413,7 +2421,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         if (!frame->entered) {
             frame->component_start = components->count;
             struct ash_tilde_prefix prefix = {0};
-            if (!frame->colon_tildes && !ash_leading_tilde(shell, active_word, frame->capture_index == SIZE_MAX, &prefix)) {
+            if (!ash_operand_leading_tilde(shell, frame, active_word, true, &prefix)) {
                 goto fail;
             }
             if (prefix.value != NULL) {
