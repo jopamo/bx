@@ -126,10 +126,14 @@ static size_t ash_parameter_character_count(const char* value) {
     return count;
 }
 
+static bool ash_expansion_unbound_parameter(struct ash_shell* shell, const char* name, size_t name_length) {
+    ash_diag_unbound_parameter(shell, name, name_length);
+    return ash_expansion_fail(shell, !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_INTERACTIVE));
+}
+
 static bool ash_append_parameter_value(struct ash_shell* shell, struct bx_text_buffer* output, const char* value, const char* name, size_t name_length, bool length) {
     if (value == NULL && (shell->options & ASH_SHELL_OPTION_NOUNSET) != 0u) {
-        ash_diag_unbound_parameter(shell, name, name_length);
-        return ash_expansion_fail(shell, !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_INTERACTIVE));
+        return ash_expansion_unbound_parameter(shell, name, name_length);
     }
     value = value != NULL ? value : "";
     if (length) {
@@ -1078,6 +1082,9 @@ static bool ash_operand_frames_complete(struct ash_shell* shell, struct ash_oper
         if (!ash_arithmetic_evaluate(shell, expression, frame->capture.length, &number, &error)) {
             if (error.reported) {
                 return ash_expansion_infrastructure_failure(shell);
+            }
+            if (error.nounset) {
+                return ash_expansion_unbound_parameter(shell, error.name, error.name_length);
             }
             if (error.name != NULL) {
                 ash_diag_parameter_error(shell, error.name, error.name_length, error.message);

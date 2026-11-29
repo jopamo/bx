@@ -162,13 +162,15 @@ static unsigned int ash_arithmetic_precedence(enum ash_arithmetic_operator opera
     return 0u;
 }
 
-static const char* ash_arithmetic_variable(const struct ash_shell* shell, const char* name, size_t length, long* result);
+static const char* ash_arithmetic_variable_value(const char* input, long* result);
 
 static const char* ash_arithmetic_resolve(const struct ash_shell* shell, struct ash_arithmetic_entry* entry, struct ash_arithmetic_error* diagnostic) {
     if (entry->name == NULL || entry->resolved) {
         return NULL;
     }
-    const char* error = ash_arithmetic_variable(shell, entry->name, entry->name_length, &entry->value);
+    const char* input = ash_var_get_len(shell, entry->name, entry->name_length);
+    diagnostic->nounset = input == NULL && (shell->options & ASH_SHELL_OPTION_NOUNSET) != 0u;
+    const char* error = diagnostic->nounset ? "unbound variable" : ash_arithmetic_variable_value(input, &entry->value);
     if (error != NULL) {
         diagnostic->name = entry->name;
         diagnostic->name_length = entry->name_length;
@@ -416,16 +418,8 @@ static bool ash_arithmetic_binary(const char* expression, size_t length, size_t*
     return false;
 }
 
-static const char* ash_arithmetic_variable(const struct ash_shell* shell, const char* name, size_t length, long* result) {
-    const char* input = ash_var_get_len(shell, name, length);
-    if (input == NULL) {
-        if ((shell->options & ASH_SHELL_OPTION_NOUNSET) != 0u) {
-            return "unbound variable";
-        }
-        *result = 0;
-        return NULL;
-    }
-    if (input[0] == '\0') {
+static const char* ash_arithmetic_variable_value(const char* input, long* result) {
+    if (input == NULL || input[0] == '\0') {
         *result = 0;
         return NULL;
     }

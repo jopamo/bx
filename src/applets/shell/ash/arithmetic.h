@@ -10,6 +10,7 @@ struct ash_arithmetic_error {
     const char* message;
     const char* name;
     size_t name_length;
+    bool nounset;
     /* The variable owner has already emitted this failure. */
     bool reported;
 };
