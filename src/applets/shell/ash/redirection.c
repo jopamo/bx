@@ -14,6 +14,7 @@
 #include "applets/shell/ash/redirection.h"
 #include "applets/shell/ash/shell_context.h"
 #include "lib/fd_ops.h"
+#include "lib/size_parse.h"
 #include "lib/xreadwrite.h"
 #include "lib/text_buffer.h"
 
@@ -99,11 +100,8 @@ int ash_redirection_transaction_commit(
 }
 
 static bool ash_redirection_fd_value(const char* text, int* fd) {
-    char* end = NULL;
-    errno = 0;
-    long value = strtol(text, &end, 10);
-    if (errno != 0 || end == text || *end != '\0' ||
-        value < 0 || value > INT_MAX) {
+    uintmax_t value;
+    if (!bx_size_parse_uint(text, &value) || value > INT_MAX) {
         return false;
     }
     *fd = (int)value;
