@@ -68,6 +68,9 @@ enum ash_word_part_kind {
     ASH_WORD_COMMAND_SUBSTITUTION,
     ASH_WORD_ARITHMETIC,
     ASH_WORD_BACKQUOTE,
+    /* Quote removal exposed an unterminated ${... in a bounded operand.
+     * Report it only when expansion reaches this part. */
+    ASH_WORD_UNCLOSED_PARAMETER,
     /*
      * The AST layer attaches a parsed command and direction to this
      * placeholder; syntax retains its exact source span.

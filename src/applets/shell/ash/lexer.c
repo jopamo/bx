@@ -1902,7 +1902,7 @@ static bool ash_quoted_operand_escapes(bool inner_quote, char next) {
 }
 
 /* Probe a copy of the cursor. A nonzero joined_end publishes the match;
- * failure to recognize the spelling consumes no caller input. */
+ * END means the bounded operand ended before the exposed reference did. */
 static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* lexer, bool quoted, size_t* joined_end, struct ash_operand_quotes* quotes) {
     size_t position = lexer->offset;
     if (ash_lexer_operand_parameter_byte(lexer, &position, &quoted) != '{')
@@ -1928,11 +1928,11 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
         position++;
         ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
     }
-    if (ch == '\0')
+    if (ch == '\0' && position != lexer->length)
         return ASH_LEXER_TOKEN;
-    size_t prefix_end = position + 1u;
+    size_t prefix_end = position + (ch != '\0');
     bool operand_start_quote = quoted;
-    if (strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
+    if (ch != '\0' && strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
         enum ash_quote_kind operand_quote = ch == '#' || ch == '%' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
         ash_lexer_advance_count(lexer, prefix_end - lexer->offset);
         for (;;) {
@@ -1964,12 +1964,13 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
         }
         position = lexer->offset;
     }
-    else if (colon)
+    else if (colon && ch != '\0')
         return ASH_LEXER_TOKEN;
-    if (ch == '}') {
-        ash_lexer_advance_count(lexer, position + 1u - lexer->offset);
+    if (ch == '}' || position == lexer->length) {
+        ash_lexer_advance_count(lexer, position + (ch == '}') - lexer->offset);
         *quotes = (struct ash_operand_quotes){.start = operand_start_quote, .end = quoted};
         *joined_end = prefix_end;
+        return ch == '}' ? ASH_LEXER_TOKEN : ASH_LEXER_END;
     }
     return ASH_LEXER_TOKEN;
 }
@@ -2018,13 +2019,18 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
         if (document_bridge) {
             struct ash_lexer probe = *lexer;
             enum ash_lexer_result result = ash_lexer_probe_braced_reference(&probe, *operand_inner_quote, &joined_end, &operand_quotes);
-            if (result != ASH_LEXER_TOKEN || probe.position_overflow) {
+            if ((result != ASH_LEXER_TOKEN && result != ASH_LEXER_END) || probe.position_overflow) {
                 *lexer = probe;
                 return probe.position_overflow ? ASH_LEXER_ERROR : result;
             }
             if (joined_end != 0u) {
                 *lexer = probe;
                 *operand_inner_quote = operand_quotes.end;
+                if (result == ASH_LEXER_END) {
+                    return ash_word_append_span(word, ASH_WORD_UNCLOSED_PARAMETER, quote, location, lexer->input + start, lexer->offset - start) == 0
+                               ? ASH_LEXER_TOKEN
+                               : ash_lexer_fail(lexer, ASH_LEXER_ERROR, location, "out of memory");
+                }
             }
         }
         if (joined_end == 0u)
