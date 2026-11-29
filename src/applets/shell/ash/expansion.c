@@ -1687,6 +1687,21 @@ enum ash_redirection_expansion_result ash_expand_redirection(
     int* substitution_status
 ) {
     *output = NULL;
+    if (ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
+        struct ash_expanded_fields fields;
+        if (!ash_expand_argument(shell, word, &fields, substitution_status)) {
+            return ASH_REDIRECTION_EXPANSION_ERROR;
+        }
+        if (fields.count != 1u) {
+            ash_diag(shell, "ambiguous redirect");
+            ash_expanded_fields_destroy(&fields);
+            return ASH_REDIRECTION_EXPANSION_AMBIGUOUS;
+        }
+        *output = fields.values[0];
+        fields.values[0] = NULL;
+        ash_expanded_fields_destroy(&fields);
+        return ASH_REDIRECTION_EXPANSION_OK;
+    }
     bool needs_pattern = ash_shell_policy_globs_redirections(&shell->policy, shell->forked_execution) &&
         ash_pathname_expansion_enabled(shell) &&
         ash_word_may_expand_pathname(word);
