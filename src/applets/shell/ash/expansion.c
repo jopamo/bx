@@ -2195,10 +2195,14 @@ static void ash_trim_operand_field_edges(struct ash_expansion_components* compon
     }
 }
 
+enum ash_operand_cardinality { ASH_OPERAND_FAILED, ASH_OPERAND_EMPTY, ASH_OPERAND_SINGLE, ASH_OPERAND_MULTIPLE };
+
 /* Split the selected operand, not its parent word. Compact exposed bytes in
  * place so quoted positional and pattern spans keep their provenance. A
- * completed child range is already a single field, including a quoted null. */
-static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_components* components, size_t start, const char* ifs) {
+ * completed child range is already a single field, including a quoted null.
+ * A probe leaves the range unchanged
+ * and stops as soon as a second field is known. */
+static enum ash_operand_cardinality ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_components* components, size_t start, const char* ifs, bool probe) {
     const size_t end = components->count;
     const size_t ifs_length = strlen(ifs);
     enum { BEGIN, LEADING_WHITE, DATA, AFTER_WHITE, AFTER_DELIMITER } state = BEGIN;
@@ -2207,12 +2211,16 @@ static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_com
     for (size_t i = start; i < end; i++) {
         struct ash_expansion_component* part = &components->values[i];
         if (part->new_field) {
+            if (probe)
+                return ASH_OPERAND_MULTIPLE;
             /* Only a later positional member can start a field here. */
             if (!ash_expansion_append_char(shell, &components->values[i - 1u].text, ' '))
-                return false;
+                return ASH_OPERAND_FAILED;
             part->new_field = false;
         }
         if (part->joined_end > i) {
+            if (probe && trailing != NULL)
+                return ASH_OPERAND_MULTIPLE;
             i = part->joined_end - 1u;
             state = DATA;
             trailing = NULL;
@@ -2224,11 +2232,14 @@ static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_com
             continue;
         saw_value = true;
         if (!part->split) {
+            if (probe && trailing != NULL)
+                return ASH_OPERAND_MULTIPLE;
             state = DATA;
             trailing = NULL;
             continue;
         }
-        part->split = false;
+        if (!probe)
+            part->split = false;
         size_t written = 0u;
         mbstate_t mb = {0};
         for (size_t pos = 0u; pos < text->length;) {
@@ -2237,7 +2248,10 @@ static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_com
             size_t delimiter = ash_ifs_delimiter_length(ifs, ifs_length, byte, remaining);
             if (delimiter == 0u) {
                 size_t width = ash_character_width(byte, remaining, &mb);
-                memmove(text->data + written, byte, width);
+                if (!probe)
+                    memmove(text->data + written, byte, width);
+                else if (trailing != NULL)
+                    return ASH_OPERAND_MULTIPLE;
                 written += width;
                 pos += width;
                 state = DATA;
@@ -2246,7 +2260,10 @@ static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_com
             }
             bool white = ash_ifs_whitespace(ifs, (unsigned char)*byte);
             if (white ? state == DATA : state != LEADING_WHITE && state != AFTER_WHITE) {
-                text->data[written++] = ' ';
+                if (!probe)
+                    text->data[written++] = ' ';
+                else if (trailing != NULL)
+                    return ASH_OPERAND_MULTIPLE;
                 trailing = text;
             }
             if (!white)
@@ -2255,9 +2272,13 @@ static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_com
                 state = state == DATA ? AFTER_WHITE : LEADING_WHITE;
             pos += delimiter;
         }
-        text->length = written;
-        text->data[written] = '\0';
+        if (!probe) {
+            text->length = written;
+            text->data[written] = '\0';
+        }
     }
+    if (probe)
+        return state == DATA || trailing != NULL ? ASH_OPERAND_SINGLE : ASH_OPERAND_EMPTY;
     if (trailing != NULL)
         trailing->data[--trailing->length] = '\0';
     if (saw_value) {
@@ -2270,7 +2291,7 @@ static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_com
         first->quoted |= first->text.length == 0u;
         last->quoted |= last->text.length == 0u;
     }
-    return true;
+    return saw_value ? ASH_OPERAND_SINGLE : ASH_OPERAND_EMPTY;
 }
 
 static bool ash_collect_components(struct ash_shell* shell, const struct ash_word* word, struct ash_expansion_components* components, int* substitution_status) {
@@ -2302,8 +2323,21 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         if (frame->index == active_word->count) {
             if (frame->operand && (frame->split_at || frame->quoted_at || frame->keep_at_fields) && ash_shell_policy_is_bash(&shell->policy)) {
                 const char* ifs = ash_var_get(shell, "IFS");
-                if (frame->split_at && !frame->quoted_at && !frame->keep_at_fields && ash_operand_at_protects_members(ifs) && strchr(ifs, ' ') == NULL) {
-                    if (!ash_rejoin_operand(shell, components, frame->component_start, ifs))
+                bool join = ash_operand_at_protects_members(ifs) && strchr(ifs, ' ') == NULL;
+                bool single = false;
+                if (join && frame->quoted_at && !frame->result_quoted && !frame->keep_at_fields && frames.count > 2u) {
+                    /* A quoted list can gain fields from adjacent unquoted text.
+                     * Preserve those boundaries instead of joining them in the parent. */
+                    enum ash_operand_cardinality count = ash_rejoin_operand(shell, components, frame->component_start, ifs, true);
+                    frame->keep_at_fields = count == ASH_OPERAND_MULTIPLE;
+                    single = count == ASH_OPERAND_SINGLE;
+                    if (count == ASH_OPERAND_EMPTY) {
+                        while (components->count > frame->component_start)
+                            bx_text_buffer_destroy(&components->values[--components->count].text);
+                    }
+                }
+                if (single || (join && frame->split_at && !frame->quoted_at && !frame->keep_at_fields)) {
+                    if (ash_rejoin_operand(shell, components, frame->component_start, ifs, false) == ASH_OPERAND_FAILED)
                         goto fail;
                 }
                 else if ((frame->quoted_at || frame->keep_at_fields || ash_operand_at_protects_members(ifs)) && components->count > frame->component_start) {
