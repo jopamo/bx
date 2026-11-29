@@ -1903,9 +1903,8 @@ static bool ash_quoted_operand_escapes(bool inner_quote, char next) {
 
 /* Probe a copy of the cursor. A nonzero joined_end publishes the match;
  * failure to recognize the spelling consumes no caller input. */
-static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* lexer, bool* inner_quote, size_t* joined_end) {
+static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* lexer, bool quoted, size_t* joined_end, struct ash_operand_quotes* quotes) {
     size_t position = lexer->offset;
-    bool quoted = *inner_quote;
     if (ash_lexer_operand_parameter_byte(lexer, &position, &quoted) != '{')
         return ASH_LEXER_TOKEN;
     position++;
@@ -1932,9 +1931,9 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
     if (ch == '\0')
         return ASH_LEXER_TOKEN;
     size_t prefix_end = position + 1u;
+    bool operand_start_quote = quoted;
     if (strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
         enum ash_quote_kind operand_quote = ch == '#' || ch == '%' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
-        bool initial_quote = quoted;
         ash_lexer_advance_count(lexer, prefix_end - lexer->offset);
         for (;;) {
             ash_lexer_skip_line_continuations(lexer);
@@ -1963,17 +1962,13 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
             else
                 (void)ash_lexer_advance(lexer);
         }
-        /* A selected word is scanned again with the operator's quote state.
-         * Only publish spans whose quotes balance within that word. */
-        if (quoted != initial_quote)
-            return ASH_LEXER_TOKEN;
         position = lexer->offset;
     }
     else if (colon)
         return ASH_LEXER_TOKEN;
     if (ch == '}') {
         ash_lexer_advance_count(lexer, position + 1u - lexer->offset);
-        *inner_quote = quoted;
+        *quotes = (struct ash_operand_quotes){.start = operand_start_quote, .end = quoted};
         *joined_end = prefix_end;
     }
     return ASH_LEXER_TOKEN;
@@ -2013,7 +2008,7 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
      * byte too. Ordinary quoted words have separate $"..." semantics. */
     bool document_bridge = operand_inner_quote != NULL && lexer->here_document_source && (ch == '"' || ch == '\\');
     size_t joined_end = 0u;
-    bool operand_quoted = false;
+    struct ash_operand_quotes operand_quotes = {0};
     if (document_bridge && ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, true)) {
         joined_end = lexer->offset;
         ch = ash_lexer_peek_logical(lexer, 0u);
@@ -2022,14 +2017,14 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
     if (!named && !ash_single_parameter_byte(ch)) {
         if (document_bridge) {
             struct ash_lexer probe = *lexer;
-            enum ash_lexer_result result = ash_lexer_probe_braced_reference(&probe, operand_inner_quote, &joined_end);
+            enum ash_lexer_result result = ash_lexer_probe_braced_reference(&probe, *operand_inner_quote, &joined_end, &operand_quotes);
             if (result != ASH_LEXER_TOKEN || probe.position_overflow) {
                 *lexer = probe;
                 return probe.position_overflow ? ASH_LEXER_ERROR : result;
             }
             if (joined_end != 0u) {
                 *lexer = probe;
-                operand_quoted = *operand_inner_quote;
+                *operand_inner_quote = operand_quotes.end;
             }
         }
         if (joined_end == 0u)
@@ -2061,7 +2056,7 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
         struct ash_word_part* part = &word->parts[word->count - 1u];
         part->here_document_source = lexer->here_document_source;
         part->here_document_strip_tabs = lexer->here_document_strip_tabs;
-        part->operand_inner_quote = operand_quoted;
+        part->operand_quotes = operand_quotes;
     }
     return ASH_LEXER_TOKEN;
 }
@@ -2410,11 +2405,11 @@ static enum ash_lexer_result ash_lexer_scan_backslash(
         );
 }
 
-static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode) {
+static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode, const struct ash_operand_quotes* quotes) {
     bool double_quoted = mode != ASH_OPERAND_UNQUOTED;
     bool backquote_escape_double_quote = mode == ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES;
-    bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED || mode == ASH_OPERAND_BASH_INNER_QUOTED;
-    bool inner_quote = mode == ASH_OPERAND_BASH_INNER_QUOTED;
+    bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED;
+    bool inner_quote = bash_quotes && quotes != NULL && quotes->start;
     while (!ash_lexer_at_end(lexer)) {
         ash_lexer_skip_line_continuations(lexer);
         if (ash_lexer_at_end(lexer)) {
@@ -2477,7 +2472,7 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
             return result;
         }
     }
-    if (inner_quote != (mode == ASH_OPERAND_BASH_INNER_QUOTED)) {
+    if (inner_quote != (bash_quotes && quotes != NULL && quotes->end)) {
         return ash_lexer_fail(lexer, ASH_LEXER_INCOMPLETE, word->location, "unterminated double quote");
     }
     if (double_quoted && word->count == 0u && ash_word_append_span(word, ASH_WORD_TEXT, ASH_QUOTE_DOUBLE, word->location, "", 0u) != 0) {
@@ -2871,13 +2866,13 @@ enum ash_lexer_result ash_lexer_scan_here_document(struct ash_lexer* lexer, stru
     return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_here_document_active(lexer, word, strip_tabs));
 }
 
-enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode) {
+enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode, const struct ash_operand_quotes* quotes) {
     ash_word_init(word, ash_lexer_current_location(lexer));
     locale_t previous;
     if (!ash_lexer_locale_enter(lexer, &previous)) {
         return ASH_LEXER_ERROR;
     }
-    return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_parameter_operand_active(lexer, word, mode));
+    return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_parameter_operand_active(lexer, word, mode, quotes));
 }
 
 enum ash_lexer_fragment_result ash_lexer_classify_fragment_with_options(

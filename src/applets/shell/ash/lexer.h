@@ -162,15 +162,15 @@ enum ash_operand_quote_mode {
     ASH_OPERAND_DOUBLE_QUOTED,
     ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES,
     ASH_OPERAND_BASH_DOUBLE_QUOTED,
-    ASH_OPERAND_BASH_INNER_QUOTED,
 };
 /*
  * Scan a bounded parameter-operator operand, preserving internal quotes.
  * Removal ignores enclosing quotes. In an inherited double-quote context,
- * the Bash modes remove paired inner double quotes before finishing an
- * unbraced parameter name. INNER_QUOTED starts inside such a pair.
+ * Bash quote removal can join an unbraced name. A quote-formed document
+ * reference supplies the quote states at its operator and closing brace;
+ * ordinary operands start and finish outside inner quotes (NULL).
  */
-enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode);
+enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode, const struct ash_operand_quotes* quotes);
 void ash_token_destroy(struct ash_token* token);
 const char* ash_token_kind_name(enum ash_token_kind kind);
 bool ash_token_kind_valid(enum ash_token_kind kind);
