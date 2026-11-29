@@ -136,17 +136,24 @@ getarg(int *argc, char ***argv, const char *msg)
 
 bool bx_awk_gawk_compat;
 
+static int awk_main(int argc, char *argv[], bool gawk_compat);
+
 int bx_gawk_main(int argc, char *argv[])
 {
-	bx_awk_gawk_compat = true;
-	return bx_awk_main(argc, argv);
+	return awk_main(argc, argv, true);
 }
 
 int bx_awk_main(int argc, char *argv[])
 {
+	return awk_main(argc, argv, false);
+}
+
+static int awk_main(int argc, char *argv[], bool gawk_compat)
+{
 	const char *fs = NULL;
 	char *fn, *vn;
 
+	bx_awk_gawk_compat = gawk_compat;
 	setlocale(LC_CTYPE, "");
 	setlocale(LC_NUMERIC, "C"); /* for parsing cmdline & prog */
 	awk_mb_cur_max = MB_CUR_MAX;

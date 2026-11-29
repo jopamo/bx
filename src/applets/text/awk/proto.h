@@ -196,9 +196,6 @@ extern	Cell	*closefile(Node **, int);
 extern	void	closeall(void);
 extern	Cell	*dosub(Node **, int);
 
-extern	FILE	*popen(const char *, const char *);
-extern	int	pclose(FILE *);
-
 extern  const char	*flags2str(int flags);
 
 extern	double	exp_errcheck(double);
