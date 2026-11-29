@@ -44,7 +44,7 @@ static bool ash_expansion_infrastructure_failure(struct ash_shell* shell) {
     if (shell->should_exit || ash_control_pending(shell)) {
         return false;
     }
-    return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+    return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
 }
 
 static bool ash_expansion_oom(struct ash_shell* shell) {
@@ -54,7 +54,7 @@ static bool ash_expansion_oom(struct ash_shell* shell) {
 
 static bool ash_expansion_bad_substitution(struct ash_shell* shell, const char* input) {
     ash_diag_expansion(shell, "%s: bad substitution", input);
-    return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+    return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
 }
 
 static bool ash_pathname_expansion_enabled(
@@ -568,7 +568,7 @@ static bool ash_tilde_prefix_expand(struct ash_shell* shell, const struct ash_wo
         }
         else {
             ash_diag_expansion(shell, "%s: tilde lookup: %s", name, strerror(error));
-            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
         }
         free(name);
         return false;
@@ -854,7 +854,7 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
 static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct ash_operand_frames* frames, const struct ash_word_part* part) {
     if (part->length < 5u || memcmp(part->text, "$((", 3u) != 0 || memcmp(part->text + part->length - 2u, "))", 2u) != 0) {
         ash_diag_expansion(shell, "arithmetic: invalid expansion");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     const char* source = part->raw_source != NULL ? part->raw_source : part->text;
     size_t length = part->raw_source != NULL ? part->raw_length : part->length;
@@ -865,7 +865,7 @@ static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct a
         }
         if (position == length || source[position++] != "$(("[i]) {
             ash_diag_expansion(shell, "arithmetic: invalid expansion");
-            return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+            return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
         }
     }
     size_t end = length;
@@ -875,12 +875,12 @@ static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct a
         }
         if (end == 0u || source[--end] != ')') {
             ash_diag_expansion(shell, "arithmetic: invalid expansion");
-            return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+            return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
         }
     }
     if (end < position) {
         ash_diag_expansion(shell, "arithmetic: invalid expansion");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     struct ash_source_location origin = part->location;
     if (ash_source_location_is_none(&origin)) {
@@ -888,7 +888,7 @@ static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct a
     }
     if (!ash_source_location_valid(&origin) || length > SIZE_MAX - origin.offset) {
         ash_diag_expansion(shell, "arithmetic operand source position overflow");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, origin, source, position);
@@ -897,7 +897,7 @@ static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct a
     lexer.here_document_strip_tabs = part->here_document_strip_tabs;
     if (!ash_lexer_discard_remaining(&lexer)) {
         ash_diag_expansion(shell, "arithmetic operand source position overflow");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     lexer.length = end;
     struct ash_parameter_selection selection = {.action = ASH_OPERAND_ARITHMETIC};
@@ -908,7 +908,7 @@ static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct a
         }
         else {
             ash_diag_parse(shell, lexer.error_location, "%s", lexer.error != NULL ? lexer.error : "invalid arithmetic operand");
-            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
         }
     }
     else {
@@ -961,7 +961,7 @@ static bool ash_operand_frames_complete(struct ash_shell* shell, struct ash_oper
             else {
                 ash_diag_expansion(shell, "arithmetic: %s", error.message);
             }
-            return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+            return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
         }
         snprintf(completion->number, sizeof(completion->number), "%ld", number);
         completion->text = completion->number;
@@ -1013,7 +1013,7 @@ static bool ash_expansion_refresh_state(struct ash_shell* shell) {
     int error = ash_locale_refresh(shell);
     if (error != 0) {
         ash_exec_error(shell, "locale", error);
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     return true;
 }
@@ -1156,7 +1156,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     }
     if (!ash_source_location_valid(&origin) || length > SIZE_MAX - origin.offset) {
         ash_diag_expansion(shell, "parameter operand source position overflow");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, origin, source, position);
@@ -1165,7 +1165,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     lexer.here_document_strip_tabs = part->here_document_strip_tabs;
     if (!ash_lexer_discard_remaining(&lexer)) {
         ash_diag_expansion(shell, "parameter operand source position overflow");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     lexer.length = length - 1u;
     if (ash_lexer_scan_parameter_operand(&lexer, word, double_quoted) != ASH_LEXER_TOKEN) {
@@ -1173,7 +1173,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
             return ash_expansion_oom(shell);
         }
         ash_diag_parse(shell, lexer.error_location, "%s", lexer.error != NULL ? lexer.error : "invalid parameter operand");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     return true;
 }
@@ -1193,7 +1193,7 @@ static bool ash_parameter_remove_match(struct ash_shell* shell, struct ash_opera
         }
         else {
             ash_diag_expansion(shell, "invalid parameter removal pattern");
-            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
         }
         goto out;
     }
@@ -1213,7 +1213,7 @@ static bool ash_parameter_remove_match(struct ash_shell* shell, struct ash_opera
                 goto out;
             }
             ash_diag_expansion(shell, "parameter removal pattern matching failed");
-            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
             goto out;
         }
         if (match == ASH_PATTERN_MATCH) {
@@ -1313,7 +1313,7 @@ bool ash_expand_here_document(struct ash_shell* shell,
     bx_text_buffer_init(output);
     if (!ash_source_location_valid(location) || length > SIZE_MAX - location->offset) {
         ash_diag_expansion(shell, "here-document source position overflow");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, *location, body, length);
@@ -1327,7 +1327,7 @@ bool ash_expand_here_document(struct ash_shell* shell,
         }
         else {
             ash_diag_expansion(shell, "here-document: %s", lexer.error != NULL ? lexer.error : "invalid expansion");
-            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy));
+            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
         }
     }
     else {

@@ -127,12 +127,11 @@ bool ash_shell_policy_reads_env(const struct ash_shell_policy* policy) {
            ash_shell_policy_has(policy, ASH_SHELL_POLICY_INTERACTIVE) && !ash_shell_policy_has(policy, ASH_SHELL_POLICY_PRIVILEGED);
 }
 
-bool ash_shell_policy_noninteractive_posix(const struct ash_shell_policy* policy) {
-    return ash_shell_policy_valid(policy) && ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX) && !ash_shell_policy_has(policy, ASH_SHELL_POLICY_INTERACTIVE);
+bool ash_shell_policy_noninteractive_posix(const struct ash_shell_policy* policy, bool forked_execution) {
+    /* A POSIX subshell may retain 'i' in $- without behaving interactively. */
+    return ash_shell_policy_valid(policy) && ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX) && (forked_execution || !ash_shell_policy_has(policy, ASH_SHELL_POLICY_INTERACTIVE));
 }
 
 bool ash_shell_policy_globs_redirections(const struct ash_shell_policy* policy, bool forked_execution) {
-    /* POSIX subshells expand redirections as noninteractive shells even
-     * when they retain the invocation's interactive flag (SC 2.13). */
-    return ash_shell_policy_valid(policy) && (!ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX) || (!forked_execution && ash_shell_policy_has(policy, ASH_SHELL_POLICY_INTERACTIVE)));
+    return ash_shell_policy_valid(policy) && !ash_shell_policy_noninteractive_posix(policy, forked_execution);
 }

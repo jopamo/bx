@@ -310,7 +310,7 @@ static bool ash_var_readonly_error(struct ash_shell* shell, const struct ash_var
     ash_diag(shell, "%s: readonly variable", var->name);
     errno = EPERM;
     if (assignment) {
-        if (shell->forked_execution || ash_shell_policy_noninteractive_posix(&shell->policy)) {
+        if (shell->forked_execution || ash_shell_policy_noninteractive_posix(&shell->policy, false)) {
             shell->should_exit = true;
             shell->requested_exit_status = 1;
         }

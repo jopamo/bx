@@ -91,7 +91,7 @@ static bool ash_input_onecmd_boundary(const struct ash_shell* shell) {
 
 static struct ash_input_unit_result ash_input_parse_error(struct ash_shell* shell) {
     shell->last_status = 2;
-    if (ash_shell_policy_noninteractive_posix(&shell->policy)) {
+    if (ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution)) {
         shell->should_exit = true;
         shell->requested_exit_status = 2;
         if (ash_input_source_kind(shell) != ASH_INPUT_TRAP) {

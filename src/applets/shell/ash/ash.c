@@ -704,7 +704,7 @@ static int ash_builtin_exit(struct ash_shell* shell, const struct ash_command* c
     }
     shell->should_exit = true;
     shell->requested_exit_status = status;
-    if (valid || ash_shell_policy_noninteractive_posix(&shell->policy)) {
+    if (valid || ash_shell_policy_noninteractive_posix(&shell->policy, false)) {
         ash_trap_exit_override_status(shell);
     }
     return ash_finish_execution(shell, status);
@@ -757,7 +757,7 @@ static void ash_print_readonly_variable(const struct ash_var* var, void* user_da
 }
 
 static int ash_special_builtin_error_status(struct ash_shell* shell, const struct ash_command* command, int status) {
-    if (!command->regular_builtin_semantics && (shell->forked_execution || ash_shell_policy_noninteractive_posix(&shell->policy))) {
+    if (!command->regular_builtin_semantics && (shell->forked_execution || ash_shell_policy_noninteractive_posix(&shell->policy, false))) {
         shell->should_exit = true;
         shell->requested_exit_status = status;
     }
@@ -858,7 +858,7 @@ static int ash_builtin_unset(struct ash_shell* shell, const struct ash_command* 
         else {
             if (!ash_var_unset(shell, name)) {
                 status = 1;
-                if (!command->regular_builtin_semantics && ash_shell_policy_noninteractive_posix(&shell->policy)) {
+                if (!command->regular_builtin_semantics && ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution)) {
                     shell->should_exit = true;
                     shell->requested_exit_status = 1;
                 }
@@ -1670,7 +1670,8 @@ static int ash_execute_builtin_current(struct ash_shell* shell, const struct ash
         return 1;
     }
     if (ash_redirection_transaction_apply(shell, command, &saved) != 0) {
-        if (!command->regular_builtin_semantics && resolution->kind == ASH_COMMAND_SPECIAL_BUILTIN && ash_shell_policy_noninteractive_posix(&shell->policy) && !shell->should_exit) {
+        if (!command->regular_builtin_semantics && resolution->kind == ASH_COMMAND_SPECIAL_BUILTIN &&
+            ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution) && !shell->should_exit) {
             shell->should_exit = true;
             shell->requested_exit_status = 1;
         }
