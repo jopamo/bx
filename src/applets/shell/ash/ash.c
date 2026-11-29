@@ -1926,6 +1926,7 @@ static int ash_execute_single_command_forked(
 struct ash_commandless_child_context {
     struct ash_shell* shell;
     const struct ash_command* command;
+    bool bash_stdin;
 };
 
 static int ash_commandless_child_main(void* user_data) {
@@ -1936,19 +1937,7 @@ static int ash_commandless_child_main(void* user_data) {
     if (ash_redirection_transaction_apply(context->shell, context->command, &saved) != 0) {
         return ash_finish_execution(context->shell, 1);
     }
-    int status = saved.substitution_status;
-    if (status != 0 && ash_shell_policy_is_bash(&context->shell->policy)) {
-        /* Bash reports successful stdin setup even if a later substitution failed.
-         * POSIX-mode standard redirections keep the last substitution status. */
-        bool posix = ash_shell_policy_has(&context->shell->policy, ASH_SHELL_POLICY_POSIX);
-        for (size_t i = 0u; i < context->command->redir_count; i++) {
-            const struct ash_redir* redirection = &context->command->redirs[i];
-            if (redirection->fd == STDIN_FILENO && (!posix || redirection->kind == ASH_REDIR_HERE_STRING)) {
-                status = 0;
-                break;
-            }
-        }
-    }
+    int status = context->bash_stdin ? 0 : saved.substitution_status;
     if (ash_redirection_transaction_commit(context->shell, &saved) != 0) {
         status = 1;
     }
@@ -1969,6 +1958,25 @@ static int ash_execute_command(
         }
 
         struct ash_commandless_child_context context = {.shell = shell, .command = &prepared};
+        if (ash_shell_policy_is_bash(&shell->policy)) {
+            bool posix = ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX);
+            for (size_t i = 0; i < prepared.redir_count; i++) {
+                const struct ash_redir* redirection = &prepared.redirs[i];
+                if (redirection->fd == STDIN_FILENO && (!posix || redirection->kind == ASH_REDIR_HERE_STRING)) {
+                    context.bash_stdin = true;
+                    break;
+                }
+            }
+            /* Without a stdin redirection, Bash keeps operand side effects but restores the descriptors. */
+            if (!posix && !context.bash_stdin) {
+                struct ash_redirection_transaction saved;
+                ash_redirection_transaction_init(&saved);
+                if (ash_redirection_transaction_apply(shell, &prepared, &saved) != 0)
+                    return 1;
+                int status = saved.substitution_status;
+                return ash_redirection_transaction_rollback(shell, &saved) == 0 ? status : 1;
+            }
+        }
         return ash_run_foreground_child(shell, ASH_JOB_FOREGROUND_COMMAND, ASH_PROCESS_SUBSHELL, ash_commandless_child_main, &context, NULL);
     }
 
