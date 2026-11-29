@@ -598,45 +598,6 @@ static bool ash_leading_tilde(struct ash_shell* shell, const struct ash_word* wo
     return word->count == 0u || ash_tilde_prefix_expand(shell, &word->parts[0], word->count == 1u, false, prefix);
 }
 
-static bool ash_expand_assignment_text(struct ash_shell* shell, const struct ash_word_part* part, bool word_end, bool* value_started, bool* tilde_position, struct bx_text_buffer* output) {
-    struct ash_word_part remainder = *part;
-    if (!*value_started) {
-        const char* equal = memchr(remainder.text, '=', remainder.length);
-        size_t length = equal != NULL ? (size_t)(equal - remainder.text) + 1u : remainder.length;
-        if (!ash_expansion_append_span(shell, output, remainder.text, length)) {
-            return false;
-        }
-        remainder.text += length;
-        remainder.length -= length;
-        *value_started = equal != NULL;
-        *tilde_position = equal != NULL;
-    }
-    while (remainder.length != 0u) {
-        if (*tilde_position) {
-            struct ash_tilde_prefix prefix;
-            if (!ash_tilde_prefix_expand(shell, &remainder, word_end, true, &prefix)) {
-                return false;
-            }
-            bool appended = prefix.value == NULL || ash_expansion_append_span(shell, output, prefix.value, prefix.value_length);
-            free(prefix.owned);
-            if (!appended) {
-                return false;
-            }
-            remainder.text += prefix.length;
-            remainder.length -= prefix.length;
-        }
-        const char* colon = memchr(remainder.text, ':', remainder.length);
-        size_t length = colon != NULL ? (size_t)(colon - remainder.text) + 1u : remainder.length;
-        if (!ash_expansion_append_span(shell, output, remainder.text, length)) {
-            return false;
-        }
-        remainder.text += length;
-        remainder.length -= length;
-        *tilde_position = colon != NULL;
-    }
-    return true;
-}
-
 enum ash_parameter_selection_kind {
     ASH_PARAMETER_UNMODIFIED,
     ASH_PARAMETER_SELECTED_VALUE,
@@ -841,6 +802,61 @@ struct ash_operand_frame {
     struct bx_text_buffer snapshot;
     bool longest;
 };
+
+/* Actual assignments have one scalar destination. For ordinary arguments
+ * retain separate quote provenance for each directory replacement. */
+static bool ash_assignment_span(struct ash_shell* shell, struct bx_text_buffer* value, struct ash_expansion_components* components, const char* text, size_t length, bool quoted) {
+    if (length == 0u && !quoted)
+        return true;
+    if (value != NULL)
+        return ash_expansion_append_span(shell, value, text, length);
+    struct bx_text_buffer span = {0};
+    bool ok = ash_expansion_append_span(shell, &span, text, length) && ash_expansion_components_push(shell, components, &span, false, quoted, false);
+    bx_text_buffer_destroy(&span);
+    return ok;
+}
+
+static bool ash_expand_assignment_text(struct ash_shell* shell,
+                                       struct ash_operand_frame* frame,
+                                       const struct ash_word_part* part,
+                                       bool word_end,
+                                       struct bx_text_buffer* value,
+                                       struct ash_expansion_components* components) {
+    struct ash_word_part remainder = *part;
+    size_t start = 0u;
+    if (!frame->value_started) {
+        const char* equal = memchr(remainder.text, '=', remainder.length);
+        size_t length = equal != NULL ? (size_t)(equal - remainder.text) + 1u : remainder.length;
+        remainder.text += length;
+        remainder.length -= length;
+        frame->value_started = equal != NULL;
+        frame->tilde_position = equal != NULL;
+    }
+    while (remainder.length != 0u) {
+        if (frame->tilde_position && remainder.text[0] == '~') {
+            struct ash_tilde_prefix prefix;
+            if (!ash_tilde_prefix_expand(shell, &remainder, word_end, true, &prefix))
+                return false;
+            if (prefix.value != NULL) {
+                size_t position = part->length - remainder.length;
+                bool appended = ash_assignment_span(shell, value, components, part->text + start, position - start, false) &&
+                                ash_assignment_span(shell, value, components, prefix.value, prefix.value_length, true);
+                free(prefix.owned);
+                if (!appended)
+                    return false;
+                start = position + prefix.length;
+                remainder.text += prefix.length;
+                remainder.length -= prefix.length;
+            }
+        }
+        const char* colon = memchr(remainder.text, ':', remainder.length);
+        size_t length = colon != NULL ? (size_t)(colon - remainder.text) + 1u : remainder.length;
+        remainder.text += length;
+        remainder.length -= length;
+        frame->tilde_position = colon != NULL;
+    }
+    return ash_assignment_span(shell, value, components, part->text + start, part->length - start, false);
+}
 
 struct ash_operand_frames {
     struct ash_operand_frame* values;
@@ -1383,7 +1399,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         size_t index = frame->index++;
         const struct ash_word_part* part = &active_word->parts[index];
         if (frame->assignment && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
-            if (!ash_expand_assignment_text(shell, part, frame->index == active_word->count, &frame->value_started, &frame->tilde_position, value)) {
+            if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, value, NULL)) {
                 goto fail;
             }
             continue;
@@ -2057,13 +2073,14 @@ static bool ash_part_requires_splitting(const struct ash_word_part* part) {
 static bool ash_collect_components(struct ash_shell* shell, const struct ash_word* word, struct ash_expansion_components* components, int* substitution_status) {
     struct bx_text_buffer component = {0};
     struct ash_operand_frames frames;
-    ash_operand_frames_init(&frames, word, false);
+    bool assignment = ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) && ash_word_is_assignment(word);
+    ash_operand_frames_init(&frames, word, assignment);
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
         const struct ash_word* active_word = ash_operand_frame_word(frame);
         if (!frame->entered) {
-            struct ash_tilde_prefix prefix;
-            if (!ash_leading_tilde(shell, active_word, &prefix)) {
+            struct ash_tilde_prefix prefix = {0};
+            if (!frame->assignment && !ash_leading_tilde(shell, active_word, &prefix)) {
                 goto fail;
             }
             if (prefix.value != NULL) {
@@ -2093,6 +2110,12 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         }
         size_t index = frame->index++;
         const struct ash_word_part* part = &active_word->parts[index];
+        if (frame->assignment && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
+            if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, NULL, components))
+                goto fail;
+            continue;
+        }
+        frame->tilde_position = false;
         struct ash_word_part adjusted;
         if (index == 0u && frame->tilde_length != 0u) {
             adjusted = *part;
