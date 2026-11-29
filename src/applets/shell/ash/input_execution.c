@@ -67,11 +67,8 @@ static void ash_input_parser_clear(struct ash_input_parser* state) {
     }
 }
 
-static bool ash_input_onecmd_boundary(const struct ash_shell* shell) {
-    if ((shell->options & ASH_SHELL_OPTION_ONECMD) == 0u) {
-        return false;
-    }
-    switch (ash_input_source_kind(shell)) {
+static bool ash_input_primary_stream(enum ash_input_kind kind) {
+    switch (kind) {
         case ASH_INPUT_STDIN:
         case ASH_INPUT_INTERACTIVE:
         case ASH_INPUT_SCRIPT_FILE:
@@ -87,6 +84,10 @@ static bool ash_input_onecmd_boundary(const struct ash_shell* shell) {
             return false;
     }
     return false;
+}
+
+static bool ash_input_onecmd_boundary(const struct ash_shell* shell) {
+    return (shell->options & ASH_SHELL_OPTION_ONECMD) != 0u && ash_input_primary_stream(ash_input_source_kind(shell));
 }
 
 static struct ash_input_unit_result ash_input_parse_error(struct ash_shell* shell) {
@@ -306,15 +307,10 @@ static int ash_input_execute_current(
             read_buffer
         );
         if (read_length < 0) {
-            bool read_error = ash_input_source_has_error(shell) ||
-                errno != 0;
-            if (read_error) {
-                ash_exec_error(
-                    shell,
-                    "getline",
-                    errno != 0 ? errno : EIO
-                );
-                status = 1;
+            bool stream_error = ash_input_source_has_error(shell);
+            if (stream_error || errno != 0) {
+                ash_exec_error(shell, "getline", errno != 0 ? errno : EIO);
+                status = stream_error && ash_input_primary_stream(ash_input_source_kind(shell)) && ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) ? 128 : 1;
             }
             else if (logical_input.length != 0u) {
                 struct ash_input_unit_result result = ash_input_execute_buffer(shell, &parser, pending_origin, logical_input.data, logical_input.length, ASH_INPUT_BOUNDARY_SOURCE_END, status);
@@ -449,10 +445,7 @@ int ash_input_execute_stream(
     enum ash_input_stream_ownership ownership,
     bool prompt
 ) {
-    if (stream != NULL &&
-        (kind == ASH_INPUT_STDIN ||
-         kind == ASH_INPUT_INTERACTIVE ||
-         kind == ASH_INPUT_SCRIPT_FILE)) {
+    if (stream != NULL && ash_input_primary_stream(kind)) {
         /* Main input must leave bytes after the current line for commands. */
         errno = 0;
         if (setvbuf(stream, NULL, _IONBF, 0u) != 0) {
