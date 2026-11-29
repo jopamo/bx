@@ -1383,6 +1383,9 @@ bool ash_expand_here_document(struct ash_shell* shell,
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, *location, body, length);
     lexer.options.lexical_locale = ash_locale_lexical(shell);
+    if (ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
+        lexer.options.flags |= ASH_LEXER_QUOTED_DOCUMENT_PARAMETERS;
+    }
     struct ash_word word;
     enum ash_lexer_result result = ash_lexer_scan_here_document(&lexer, &word, strip_tabs);
     bool expanded = false;

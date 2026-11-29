@@ -2179,7 +2179,8 @@ static enum ash_lexer_result ash_lexer_scan_double_quote(struct ash_lexer* lexer
             }
         }
         if (ch == '$') {
-            enum ash_lexer_result result = ash_lexer_scan_dollar(lexer, word, here_document ? ASH_QUOTE_NONE : quote, delimited);
+            bool document_parameter = here_document && (lexer->options.flags & ASH_LEXER_QUOTED_DOCUMENT_PARAMETERS) != 0u && ash_lexer_starts_with(lexer, "${");
+            enum ash_lexer_result result = ash_lexer_scan_dollar(lexer, word, here_document && !document_parameter ? ASH_QUOTE_NONE : quote, delimited);
             if (result != ASH_LEXER_TOKEN) {
                 return result;
             }
