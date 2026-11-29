@@ -607,7 +607,38 @@ static bool ash_tilde_prefix_expand(struct ash_shell* shell, const struct ash_wo
 
 static bool ash_leading_tilde(struct ash_shell* shell, const struct ash_word* word, struct ash_tilde_prefix* prefix) {
     *prefix = (struct ash_tilde_prefix){0};
-    return word->count == 0u || ash_tilde_prefix_expand(shell, &word->parts[0], word->count == 1u, false, prefix);
+    if (word->count == 0u)
+        return true;
+    const struct ash_word_part* part = &word->parts[0];
+    bool word_end = word->count == 1u;
+    size_t component = 0u;
+    if (ash_shell_policy_is_bash(&shell->policy) && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part) && part->length != 0u && part->text[0] == '~') {
+        const char* slash = memchr(part->text, '/', part->length);
+        if (slash != NULL || word_end)
+            component = slash != NULL ? (size_t)(slash - part->text) : part->length;
+    }
+    if (!ash_tilde_prefix_expand(shell, part, word_end, component != 0u, prefix))
+        return false;
+    if (prefix->value == NULL || prefix->length >= component || part->text[prefix->length] != ':')
+        return true;
+    /* An unresolved login leaves glob characters in the original word active. */
+    if (prefix->owned != NULL && prefix->length == prefix->value_length && memcmp(part->text, prefix->owned, prefix->length) == 0) {
+        free(prefix->owned);
+        *prefix = (struct ash_tilde_prefix){0};
+        return true;
+    }
+    /* Bash protects the whole literal first component, including the colon
+     * and its suffix. The next slash and remaining word still expand. */
+    struct bx_text_buffer joined = {0};
+    bool ok = ash_expansion_append_span(shell, &joined, prefix->value, prefix->value_length) && ash_expansion_append_span(shell, &joined, part->text + prefix->length, component - prefix->length);
+    free(prefix->owned);
+    if (!ok) {
+        bx_text_buffer_destroy(&joined);
+        *prefix = (struct ash_tilde_prefix){0};
+        return false;
+    }
+    *prefix = (struct ash_tilde_prefix){.owned = joined.data, .value = joined.data, .value_length = joined.length, .length = component};
+    return true;
 }
 
 enum ash_parameter_selection_kind {
