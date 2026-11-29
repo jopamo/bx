@@ -317,16 +317,17 @@ int ash_redirection_transaction_apply(
                 continue;
             }
             int source_fd;
-            if (!ash_redirection_parse_fd(shell, redirection->target, &source_fd) || bx_fd_transaction_add_reference(&transaction->descriptors, source_fd) != 0 ||
-                bx_fd_dup2_exact(source_fd, redirection->fd) < 0) {
-                if (errno != 0) {
-                    ash_exec_error(shell, redirection->target, errno);
-                }
-                free(target);
+            if (!ash_redirection_parse_fd(shell, redirection->target, &source_fd)) {
                 status = 1;
-                break;
+            }
+            else if (bx_fd_transaction_add_reference(&transaction->descriptors, source_fd) != 0 || bx_fd_dup2_exact(source_fd, redirection->fd) < 0) {
+                ash_exec_error(shell, redirection->target, errno);
+                status = 1;
             }
             free(target);
+            if (status != 0) {
+                break;
+            }
             continue;
         }
 
