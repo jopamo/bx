@@ -162,7 +162,7 @@ static unsigned int ash_arithmetic_precedence(enum ash_arithmetic_operator opera
     return 0u;
 }
 
-static const char* ash_arithmetic_variable_value(const char* input, long* result);
+static const char* ash_arithmetic_variable_value(const struct ash_shell_policy* policy, const char* input, long* result);
 
 static const char* ash_arithmetic_resolve(const struct ash_shell* shell, struct ash_arithmetic_entry* entry, struct ash_arithmetic_error* diagnostic) {
     if (entry->name == NULL || entry->resolved) {
@@ -170,7 +170,7 @@ static const char* ash_arithmetic_resolve(const struct ash_shell* shell, struct 
     }
     const char* input = ash_var_get_len(shell, entry->name, entry->name_length);
     diagnostic->nounset = input == NULL && (shell->options & ASH_SHELL_OPTION_NOUNSET) != 0u;
-    const char* error = diagnostic->nounset ? "unbound variable" : ash_arithmetic_variable_value(input, &entry->value);
+    const char* error = diagnostic->nounset ? "unbound variable" : ash_arithmetic_variable_value(&shell->policy, input, &entry->value);
     if (error != NULL) {
         diagnostic->name = entry->name;
         diagnostic->name_length = entry->name_length;
@@ -348,7 +348,7 @@ static int ash_arithmetic_digit(unsigned char character) {
     return -1;
 }
 
-static const char* ash_arithmetic_constant(const char* expression, size_t length, size_t* position, unsigned long limit, bool evaluate, unsigned long* result) {
+static const char* ash_arithmetic_constant(const struct ash_shell_policy* policy, const char* expression, size_t length, size_t* position, unsigned long limit, bool evaluate, unsigned long* result) {
     size_t offset = *position;
     unsigned int base = expression[offset] == '0' ? 8u : 10u;
     if (length - offset >= 2u && expression[offset] == '0' && (expression[offset + 1u] == 'x' || expression[offset + 1u] == 'X')) {
@@ -373,19 +373,21 @@ static const char* ash_arithmetic_constant(const char* expression, size_t length
     if (offset == start) {
         return "invalid integer constant";
     }
-    bool unsigned_suffix = false;
-    if (offset < length && (expression[offset] == 'u' || expression[offset] == 'U')) {
-        unsigned_suffix = true;
-        offset++;
-    }
-    if (offset < length && (expression[offset] == 'l' || expression[offset] == 'L')) {
-        char letter = expression[offset++];
-        if (offset < length && expression[offset] == letter) {
+    if (!ash_shell_policy_is_bash(policy) || ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX)) {
+        bool unsigned_suffix = false;
+        if (offset < length && (expression[offset] == 'u' || expression[offset] == 'U')) {
+            unsigned_suffix = true;
             offset++;
         }
-    }
-    if (!unsigned_suffix && offset < length && (expression[offset] == 'u' || expression[offset] == 'U')) {
-        offset++;
+        if (offset < length && (expression[offset] == 'l' || expression[offset] == 'L')) {
+            char letter = expression[offset++];
+            if (offset < length && expression[offset] == letter) {
+                offset++;
+            }
+        }
+        if (!unsigned_suffix && offset < length && (expression[offset] == 'u' || expression[offset] == 'U')) {
+            offset++;
+        }
     }
     if (offset < length && ((expression[offset] >= '0' && expression[offset] <= '9') || (expression[offset] >= 'a' && expression[offset] <= 'z') ||
                             (expression[offset] >= 'A' && expression[offset] <= 'Z') || expression[offset] == '_')) {
@@ -418,7 +420,7 @@ static bool ash_arithmetic_binary(const char* expression, size_t length, size_t*
     return false;
 }
 
-static const char* ash_arithmetic_variable_value(const char* input, long* result) {
+static const char* ash_arithmetic_variable_value(const struct ash_shell_policy* policy, const char* input, long* result) {
     if (input == NULL || input[0] == '\0') {
         *result = 0;
         return NULL;
@@ -430,7 +432,7 @@ static const char* ash_arithmetic_variable_value(const char* input, long* result
         return "invalid integer constant";
     }
     unsigned long magnitude;
-    const char* error = ash_arithmetic_constant(input, input_length, &position, (unsigned long)LONG_MAX + (negative ? 1u : 0u), true, &magnitude);
+    const char* error = ash_arithmetic_constant(policy, input, input_length, &position, (unsigned long)LONG_MAX + (negative ? 1u : 0u), true, &magnitude);
     if (error != NULL) {
         return error;
     }
@@ -491,7 +493,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
             else if (character >= '0' && character <= '9') {
                 unsigned long magnitude;
                 bool negative = operators.count != 0u && operators.entries[operators.count - 1u].operator == ARITH_NEG;
-                error = ash_arithmetic_constant(expression, length, &position, (unsigned long)LONG_MAX + (negative ? 1u : 0u), !suppressed, &magnitude);
+                error = ash_arithmetic_constant(&shell->policy, expression, length, &position, (unsigned long)LONG_MAX + (negative ? 1u : 0u), !suppressed, &magnitude);
                 if (error == NULL) {
                     if (magnitude > (unsigned long)LONG_MAX) {
                         operators.count--;
