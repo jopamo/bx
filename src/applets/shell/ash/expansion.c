@@ -886,7 +886,8 @@ struct ash_operand_frame {
     size_t capture_index;
     struct bx_text_buffer capture;
     struct ash_expansion_components message;
-    bool split_message;
+    /* Nested captures inherit diagnostic word semantics, not its output buffer. */
+    enum { ASH_MESSAGE_NONE, ASH_MESSAGE_OWNER, ASH_MESSAGE_NESTED } message_context;
     bool capture_escape;
     struct bx_text_buffer snapshot;
     bool longest;
@@ -1013,7 +1014,9 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
         frames->values = grown;
         frames->capacity = capacity;
     }
-    size_t capture_index = selection->action != ASH_OPERAND_SUBSTITUTE ? frames->count : frames->values[frames->count - 1u].capture_index;
+    const struct ash_operand_frame* parent = &frames->values[frames->count - 1u];
+    size_t capture_index = selection->action != ASH_OPERAND_SUBSTITUTE ? frames->count : parent->capture_index;
+    bool message_owner = selection->action == ASH_OPERAND_ERROR && selection->error_default == NULL && (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u;
     frames->values[frames->count++] = (struct ash_operand_frame){
         .owned = selection->word,
         .operand = true,
@@ -1021,7 +1024,9 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
         .target_length = selection->target_length,
         .action = selection->action,
         .error_default = selection->error_default,
-        .split_message = selection->action == ASH_OPERAND_ERROR && selection->error_default == NULL && (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u,
+        .message_context = message_owner                                 ? ASH_MESSAGE_OWNER
+                           : parent->message_context != ASH_MESSAGE_NONE ? ASH_MESSAGE_NESTED
+                                                                         : ASH_MESSAGE_NONE,
         .capture_index = capture_index,
         .snapshot = selection->value,
         .longest = selection->longest,
@@ -1108,7 +1113,7 @@ static bool ash_operand_capture(struct ash_shell* shell, struct ash_operand_fram
         return true;
     }
     struct ash_operand_frame* owner = &frames->values[index];
-    if (owner->split_message) {
+    if (owner->message_context == ASH_MESSAGE_OWNER) {
         struct bx_text_buffer value = {0};
         bool ok = ash_expansion_append_span(shell, &value, text, length) && ash_expansion_components_push(shell, &owner->message, &value, !quoted, quoted, false);
         bx_text_buffer_destroy(&value);
@@ -1171,7 +1176,7 @@ static bool ash_operand_frames_complete(struct ash_shell* shell, struct ash_oper
         return ash_operand_capture(shell, frames, completion->text, completion->length, completion->quoted);
     }
     if (frame->action == ASH_OPERAND_ERROR) {
-        if (frame->split_message) {
+        if (frame->message_context == ASH_MESSAGE_OWNER) {
             struct ash_expanded_fields fields = {0};
             bool ok = ash_split_components(shell, &frame->message, &fields, NULL);
             for (size_t i = 0u; ok && i < fields.count; i++) {
@@ -1208,14 +1213,18 @@ static const struct ash_word* ash_operand_frame_word(const struct ash_operand_fr
     return frame->borrowed != NULL ? frame->borrowed : &frame->owned;
 }
 
-static bool ash_operand_leading_tilde(struct ash_shell* shell, const struct ash_operand_frame* frame, const struct ash_word* word, bool ordinary, struct ash_tilde_prefix* prefix) {
+static bool ash_operand_leading_tilde(struct ash_shell* shell, const struct ash_operand_frames* frames, const struct ash_word* word, bool ordinary, struct ash_tilde_prefix* prefix) {
+    const struct ash_operand_frame* frame = &frames->values[frames->count - 1u];
     if (frame->colon_tildes || word->count == 0u)
         return true;
     /* In ${v:=word}, ':' can end a leading Bash tilde prefix, but does not
      * protect what follows or introduce a second prefix in the operand. */
-    if (ordinary && frame->action == ASH_OPERAND_ASSIGN && !frame->result_quoted && ash_shell_policy_is_bash(&shell->policy))
+    if ((ordinary || frame->message_context != ASH_MESSAGE_NONE) && frame->action == ASH_OPERAND_ASSIGN && !frame->result_quoted && ash_shell_policy_is_bash(&shell->policy))
         return ash_tilde_prefix_expand(shell, &word->parts[0], word->count == 1u, true, prefix);
-    return ash_leading_tilde(shell, word, ordinary && frame->capture_index == SIZE_MAX, prefix);
+    /* An error message consumes fields too, including those emitted by a
+     * nested alternative. A private assignment has its own capture index. */
+    bool mixed = frame->capture_index == SIZE_MAX ? ordinary : frames->values[frame->capture_index].message_context == ASH_MESSAGE_OWNER;
+    return ash_leading_tilde(shell, word, mixed, prefix);
 }
 
 /* Consume the leading tilde cursor once; only a text suffix may be partial. */
@@ -1272,7 +1281,7 @@ static bool ash_operand_expand_part(struct ash_shell* shell,
                                     int* status) {
     struct ash_operand_frame* frame = &frames->values[frames->count - 1u];
     struct ash_operand_frame* owner = frame->capture_index == SIZE_MAX ? NULL : &frames->values[frame->capture_index];
-    bool message = owner != NULL && owner->split_message;
+    bool message = owner != NULL && owner->message_context == ASH_MESSAGE_OWNER;
     bool quoted = ash_word_part_is_quoted(part);
     bool at = message && ash_parameter_is(part, '@');
     if (at && quoted) {
@@ -1512,7 +1521,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
                 (frame->capture_index == SIZE_MAX || frames.values[frame->capture_index].action == ASH_OPERAND_ASSIGN))
                 ash_operand_start_tildes(frame, ASH_TILDE_IN_VALUE);
             struct ash_tilde_prefix prefix = {0};
-            if (!ash_operand_leading_tilde(shell, frame, active_word, comparison || assignment_scalar, &prefix)) {
+            if (!ash_operand_leading_tilde(shell, &frames, active_word, comparison || assignment_scalar, &prefix)) {
                 goto fail;
             }
             bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_span(shell, result_value, prefix.value, prefix.value_length)) &&
@@ -2421,7 +2430,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         if (!frame->entered) {
             frame->component_start = components->count;
             struct ash_tilde_prefix prefix = {0};
-            if (!ash_operand_leading_tilde(shell, frame, active_word, true, &prefix)) {
+            if (!ash_operand_leading_tilde(shell, &frames, active_word, true, &prefix)) {
                 goto fail;
             }
             if (prefix.value != NULL) {
