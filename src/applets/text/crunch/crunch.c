@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Independent streaming implementation of the documented crunch interface. */
 #define _GNU_SOURCE
+#include "lib/fd_ops.h"
 #include <bzlib.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -159,7 +160,7 @@ static void lzma_write(struct output *o, const void *data, size_t n, bool finish
 static void open_output(struct output *o, int resume_fd) {
     if (!o->path) { o->file = stdout; return; }
     int fd = resume_fd;
-    if (fd < 0) fd = open(o->path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK |
+    if (fd < 0) fd = bx_fd_open_cloexec(o->path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK |
                           (o->split ? O_EXCL : O_TRUNC), 0666);
     if (fd < 0) io_fail();
     struct stat st;
@@ -302,7 +303,7 @@ static bool permutation(wchar_t **words, size_t n) {
 }
 /* Read only a bounded tail. Discard an interrupted partial final line. */
 static wchar_t *resume_word(struct output *o, int *fd, off_t *end, size_t max) {
-    *fd = open(o->path, O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+    *fd = bx_fd_open_cloexec(o->path, O_RDWR | O_NOFOLLOW, 0);
     if (*fd < 0) io_fail();
     struct stat st;
     if (fstat(*fd, &st) || !S_ISREG(st.st_mode)) fail("resume input must be a regular file");

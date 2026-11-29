@@ -3854,7 +3854,7 @@ local void process(char *path) {
         }
 
         // open input file
-        g.ind = open(g.inf, O_RDONLY, 0);
+        g.ind = bx_fd_open_cloexec(g.inf, O_RDONLY, 0);
         if (g.ind < 0)
             throw(errno, "read error on %s (%s)", g.inf, strerror(errno));
 

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
+#include "lib/fd_ops.h"
 #include "io.h"
 #include "fat-config.h"
 #include "lib/xreadwrite.h"
@@ -33,7 +34,7 @@ int bx_fat_open(const char *path, bool writable, off_t create_size, bool follow_
 #endif
     if (create_size)
         flags |= O_CREAT | O_EXCL;
-    int fd = open(path, flags, 0644);
+    int fd = bx_fd_open_cloexec(path, flags, 0644);
     if (fd < 0)
         return -1;
     if (fstat(fd, &st) < 0)

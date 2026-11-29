@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Independent implementation of the symlinks command-line interface. */
 #define _GNU_SOURCE
+#include "lib/fd_ops.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -213,7 +215,7 @@ static void scan(struct options *o, int fd, const char *base, const char *displa
         else if (o->recurse && S_ISDIR(st.st_mode) && (o->other || st.st_dev == device)) {
             if (depth >= 1024) { errno = ELOOP; error(o, path); }
             else {
-                int child = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                int child = bx_fd_openat_cloexec(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
                 if (child < 0) error(o, path);
                 else {
                     struct stat opened;
@@ -310,7 +312,7 @@ int bx_symlinks_main(int argc, char** argv) {
             error(&o, paths[i]);
             continue;
         }
-        int fd = open(base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int fd = bx_fd_open_cloexec(base, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
         if (fd < 0)
             error(&o, paths[i]);
         else {

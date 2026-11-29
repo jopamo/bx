@@ -33,6 +33,7 @@
  * SUCH DAMAGE.
  */
 
+#include "lib/fd_ops.h"
 #include <stdint.h>
 
 #include <sys/types.h>
@@ -238,7 +239,7 @@ redirect:
 			case 'w':
 				if (pd)
 					break;
-				if (cp->u.fd == -1 && (cp->u.fd = open(cp->t,
+				if (cp->u.fd == -1 && (cp->u.fd = bx_fd_open_cloexec(cp->t,
 				    O_WRONLY|O_APPEND|O_CREAT|O_TRUNC,
 				    0666)) == -1)
 					err(1, "%s", cp->t);
@@ -474,7 +475,7 @@ substitute(struct s_command *cp)
 
 	/* Handle the 'w' flag. */
 	if (cp->u.s->wfile && !pd) {
-		if (cp->u.s->wfd == -1 && (cp->u.s->wfd = open(cp->u.s->wfile,
+		if (cp->u.s->wfd == -1 && (cp->u.s->wfd = bx_fd_open_cloexec(cp->u.s->wfile,
 		    O_WRONLY|O_APPEND|O_CREAT|O_TRUNC, 0666)) == -1)
 			err(1, "%s", cp->u.s->wfile);
 		if (write(cp->u.s->wfd, ps, psl) != (ssize_t)psl ||

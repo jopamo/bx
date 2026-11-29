@@ -19,6 +19,8 @@
  */
 
 #define _GNU_SOURCE
+#include "lib/fd_ops.h"
+
 #include <errno.h>
 #include <limits.h>
 #include <netdb.h>
@@ -133,8 +135,8 @@ int bx_knock_main(int argc, char **argv) {
             fprintf(stderr, "knock: %s: %s\n", host, gai_strerror(error));
             goto done;
         }
-        int fd = socket(address->ai_family,
-                        hints.ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK,
+        int fd = bx_fd_socket_cloexec(address->ai_family,
+                        hints.ai_socktype | SOCK_NONBLOCK,
                         address->ai_protocol);
         if (fd < 0) { perror("knock: socket"); freeaddrinfo(address); goto done; }
         if (verbose) {

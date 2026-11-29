@@ -35,6 +35,7 @@
 
 
 
+#include "lib/fd_ops.h"
 #include <sys/types.h>
 #include <sys/stat.h>
 
@@ -283,7 +284,7 @@ nonsel:		/* Now parse the command */
 			cmd->t = duptoeol(p, "w command");
 			if (aflag)
 				cmd->u.fd = -1;
-			else if ((cmd->u.fd = open(p,
+			else if ((cmd->u.fd = bx_fd_open_cloexec(p,
 			    O_WRONLY|O_APPEND|O_CREAT|O_TRUNC,
 			    0666)) == -1)
 				err(1, "%s", p);
@@ -747,7 +748,7 @@ compile_flags(char *p, struct s_subst *s)
 			if (q == wfile)
 				errx(1, "%lu: %s: no wfile specified", linenum, fname);
 			s->wfile = strdup(wfile);
-			if (!aflag && (s->wfd = open(wfile,
+			if (!aflag && (s->wfd = bx_fd_open_cloexec(wfile,
 			    O_WRONLY|O_APPEND|O_CREAT|O_TRUNC,
 			    0666)) == -1)
 				err(1, "%s", wfile);

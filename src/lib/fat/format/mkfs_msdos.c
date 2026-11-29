@@ -437,7 +437,7 @@ mkfs_msdos(const char *fname, const char *dtype, const struct msdos_options *op)
 	    snprintf(buf, sizeof(buf), "/boot/%s", bname);
 	    bname = buf;
 	}
-	if ((fd1 = open(bname, O_RDONLY)) == -1 || fstat(fd1, &sb)) {
+	if ((fd1 = bx_fd_open_cloexec(bname, O_RDONLY, 0)) == -1 || fstat(fd1, &sb)) {
 	    warn("%s", bname);
 	    goto done;
 	}

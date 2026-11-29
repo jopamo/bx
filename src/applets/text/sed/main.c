@@ -34,13 +34,13 @@
  * SUCH DAMAGE.
  */
 
+#include "lib/fd_ops.h"
 #include <sys/types.h>
 #include <sys/stat.h>
 
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <libgen.h>
 #include <limits.h>
 #include <locale.h>
 #include <regex.h>
@@ -52,6 +52,7 @@
 
 #include "dispatch/applets.h"
 #include "lib/option_scan.h"
+#include "lib/path_ops.h"
 #include "defs.h"
 #include "extern.h"
 
@@ -436,7 +437,7 @@ mf_fgets(SPACE *sp, enum e_spflag spflag)
 		}
 		fname = files->fname;
 		if (inplace != NULL) {
-			int fd = open(fname, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+			int fd = bx_fd_open_cloexec(fname, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
 			if (fd < 0) {
 				int open_error = errno;
 
@@ -458,9 +459,9 @@ mf_fgets(SPACE *sp, enum e_spflag spflag)
 				if (len < 0 || len >= (ssize_t)sizeof(oldfname))
 					errx(1, "%s: backup name too long", fname);
 			}
-			if ((dirbuf = strdup(fname)) == NULL)
-				err(1, "strdup");
-			len = snprintf(tmpfname, sizeof(tmpfname), "%s/.bx-sed.XXXXXX", dirname(dirbuf));
+			if ((dirbuf = bx_path_dirname_dup(fname)) == NULL)
+				err(1, "%s", fname);
+			len = snprintf(tmpfname, sizeof(tmpfname), "%s/.bx-sed.XXXXXX", dirbuf);
 			free(dirbuf);
 			if (len < 0 || len >= (ssize_t)sizeof(tmpfname))
 				errx(1, "%s: temporary name too long", fname);
