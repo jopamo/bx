@@ -523,12 +523,12 @@ static int ash_word_extend_span(
     return 0;
 }
 
-static int ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote, struct ash_source_location location, const char* text, size_t length, bool joined) {
+static int ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote, struct ash_source_location location, const char* text, size_t length, size_t joined_prefix) {
     if (length == SIZE_MAX) {
         errno = ENOMEM;
         return -1;
     }
-    if (!joined && memchr(text, '\\', length) == NULL) {
+    if (joined_prefix == 0u && memchr(text, '\\', length) == NULL) {
         return ash_word_append_span(
             word,
             ASH_WORD_PARAMETER,
@@ -555,7 +555,7 @@ static int ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_
         }
         /* The parameter scanner includes these bytes only when their
          * removal exposes a parameter byte. Keep the source spelling below. */
-        if (joined && (ch == '"' || ch == '\\')) {
+        if (i < joined_prefix && (ch == '"' || ch == '\\')) {
             i++;
             continue;
         }
@@ -973,7 +973,7 @@ static int ash_word_append_matched_span(struct ash_word* word,
                                         size_t body_start,
                                         size_t body_end) {
     if (root == ASH_MATCH_PARAMETER) {
-        int result = ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, false);
+        int result = ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, 0u);
         if (result == 0) {
             word->parts[word->count - 1u].here_document_source = lexer->here_document_source;
             word->parts[word->count - 1u].here_document_strip_tabs = lexer->here_document_strip_tabs;
@@ -1848,16 +1848,8 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         );
     }
     ash_matched_stack_destroy(&stack);
-    if (ash_word_append_matched_span(
-            word,
-            quote,
-            root,
-            location,
-            lexer,
-            start,
-            body_start,
-            body_end
-        ) != 0) {
+    /* A lookahead needs only the closing boundary, not an owned part. */
+    if (word != NULL && ash_word_append_matched_span(word, quote, root, location, lexer, start, body_start, body_end) != 0) {
         return ash_lexer_fail(
             lexer,
             ASH_LEXER_ERROR,
@@ -1905,14 +1897,13 @@ static bool ash_lexer_bridge_operand_parameter(struct ash_lexer* lexer, bool* in
     return true;
 }
 
-/* Identify a complete reference without expanding its operator word.
- * Only take a flat word here: quotes and nested constructs can change
- * which closing brace belongs to the reference. */
-static bool ash_lexer_bridge_braced_reference(struct ash_lexer* lexer, bool* inner_quote) {
+/* Probe a copy of the cursor. A nonzero joined_end publishes the match;
+ * failure to recognize the spelling consumes no caller input. */
+static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* lexer, bool* inner_quote, size_t* joined_end) {
     size_t position = lexer->offset;
     bool quoted = *inner_quote;
     if (ash_lexer_operand_parameter_byte(lexer, &position, &quoted) != '{')
-        return false;
+        return ASH_LEXER_TOKEN;
     position++;
     char ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
     if (ch == '#') {
@@ -1934,19 +1925,38 @@ static bool ash_lexer_bridge_braced_reference(struct ash_lexer* lexer, bool* inn
         position++;
         ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
     }
-    if (ch != '\0' && strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
-        do {
-            position++;
-            ch = ash_lexer_peek_logical_at(lexer, &position);
-        } while (ch != '\0' && strchr("}\"'\\`({", ch) == NULL);
+    if (ch == '\0')
+        return ASH_LEXER_TOKEN;
+    size_t prefix_end = position + 1u;
+    if (strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
+        enum ash_quote_kind operand_quote = ch == '#' || ch == '%' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
+        ash_lexer_advance_count(lexer, prefix_end - lexer->offset);
+        for (;;) {
+            ash_lexer_skip_line_continuations(lexer);
+            ch = ash_lexer_peek(lexer, 0u);
+            enum ash_matched_frame_kind nested;
+            if (ch == '$' && ash_lexer_dollar_frame(lexer, false, &nested)) {
+                enum ash_lexer_result result = ash_lexer_scan_matched(lexer, NULL, operand_quote, nested);
+                if (result != ASH_LEXER_TOKEN)
+                    return result;
+            }
+            else if (ch == '\0' || strchr("}\"'\\`({", ch) != NULL) {
+                /* A top-level quote or escape still needs outer quote removal. */
+                break;
+            }
+            else
+                (void)ash_lexer_advance(lexer);
+        }
+        position = lexer->offset;
     }
     else if (colon)
-        return false;
-    if (ch != '}')
-        return false;
-    ash_lexer_advance_count(lexer, position + 1u - lexer->offset);
-    *inner_quote = quoted;
-    return true;
+        return ASH_LEXER_TOKEN;
+    if (ch == '}') {
+        ash_lexer_advance_count(lexer, position + 1u - lexer->offset);
+        *inner_quote = quoted;
+        *joined_end = prefix_end;
+    }
+    return ASH_LEXER_TOKEN;
 }
 
 static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, struct ash_word* word, enum ash_quote_kind quote, bool backquote_escape_double_quote, bool* operand_inner_quote) {
@@ -1982,14 +1992,25 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
     /* In a here-document, removing inner quotes can expose the first
      * byte too. Ordinary quoted words have separate $"..." semantics. */
     bool document_bridge = operand_inner_quote != NULL && lexer->here_document_source && (ch == '"' || ch == '\\');
-    bool joined = document_bridge && ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, true);
-    if (joined)
+    size_t joined_end = 0u;
+    if (document_bridge && ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, true)) {
+        joined_end = lexer->offset;
         ch = ash_lexer_peek_logical(lexer, 0u);
+    }
     bool named = ash_is_name_start((unsigned char)ch);
     if (!named && !ash_single_parameter_byte(ch)) {
-        if (!document_bridge || !ash_lexer_bridge_braced_reference(lexer, operand_inner_quote))
+        if (document_bridge) {
+            struct ash_lexer probe = *lexer;
+            enum ash_lexer_result result = ash_lexer_probe_braced_reference(&probe, operand_inner_quote, &joined_end);
+            if (result != ASH_LEXER_TOKEN || probe.position_overflow) {
+                *lexer = probe;
+                return probe.position_overflow ? ASH_LEXER_ERROR : result;
+            }
+            if (joined_end != 0u)
+                *lexer = probe;
+        }
+        if (joined_end == 0u)
             return ash_word_append_span(word, ASH_WORD_TEXT, quote, location, "$", 1u) == 0 ? ASH_LEXER_TOKEN : ash_lexer_fail(lexer, ASH_LEXER_ERROR, location, "out of memory");
-        joined = true;
     }
     else if (named) {
         for (;;) {
@@ -1999,13 +2020,13 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
             } while (ash_is_name_char((unsigned char)ch));
             if (operand_inner_quote == NULL || (ch != '"' && ch != '\\') || !ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, false))
                 break;
-            joined = true;
+            joined_end = lexer->offset;
         }
     }
     else {
         (void)ash_lexer_advance_logical(lexer);
     }
-    if (ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, joined) != 0) {
+    if (ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, joined_end != 0u ? joined_end - start : 0u) != 0) {
         return ash_lexer_fail(
             lexer,
             ASH_LEXER_ERROR,
@@ -2013,7 +2034,7 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
             "out of memory"
         );
     }
-    if (document_bridge && joined) {
+    if (document_bridge && joined_end != 0u) {
         struct ash_word_part* part = &word->parts[word->count - 1u];
         part->here_document_source = lexer->here_document_source;
         part->here_document_strip_tabs = lexer->here_document_strip_tabs;
