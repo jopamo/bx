@@ -737,13 +737,13 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
             return ash_expansion_bad_substitution(shell, part->text);
         }
         selection->kind = ASH_PARAMETER_SELECTED_WORD;
-        if (!ash_parameter_operand_word(shell, part, position + 1u, ash_word_part_is_quoted(part), &selection->word)) {
+        selection->result_quoted = ash_word_part_is_quoted(part);
+        if (!ash_parameter_operand_word(shell, part, position + 1u, selection->result_quoted, &selection->word)) {
             ash_parameter_selection_destroy(selection);
             return false;
         }
         if (operator == '=' || operator == '?') {
             selection->action = operator == '=' ? ASH_OPERAND_ASSIGN : ASH_OPERAND_ERROR;
-            selection->result_quoted = ash_word_part_is_quoted(part);
             if (operator == '?' && position + 1u == part->length - 1u) {
                 selection->error_default = colon ? "parameter is unset or null" : "parameter is unset";
             }
@@ -1854,6 +1854,12 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         }
         if (frame->capture_index == SIZE_MAX && (ash_parameter_is(part, '@') || (ash_parameter_is(part, '*') && !quoted))) {
             const struct ash_positional_frame* positionals = ash_scope_positionals(shell);
+            /* In Bash the enclosing "${v:-...}" or "${v:+...}" preserves an
+             * empty argument even when its selected $@ supplies no fields. */
+            if ((positionals == NULL || positionals->count == 0u) && frame->result_quoted && ash_shell_policy_is_bash(&shell->policy) &&
+                !ash_expansion_components_push(shell, components, &component, false, true, false)) {
+                goto fail;
+            }
             for (size_t j = 0u; positionals != NULL && j < positionals->count; j++) {
                 if (!ash_expansion_append_text(shell, &component, positionals->values[j]) || !ash_expansion_components_push(shell, components, &component, !quoted, quoted, j != 0u)) {
                     goto fail;
