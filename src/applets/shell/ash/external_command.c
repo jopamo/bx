@@ -54,10 +54,12 @@ int ash_external_command_find(struct ash_shell* shell, const struct ash_command_
     return ash_external_path_find(shell, effective.command_name, effective.default_path, path_out);
 }
 
-int ash_external_command_remember(struct ash_shell* shell, const char* name) {
+int ash_external_command_remember(struct ash_shell* shell, const char* name, bool refresh) {
     struct ash_scope* owner = ash_var_path_scope(shell);
     if (owner == NULL)
         return ENOENT;
+    if (!refresh && ash_command_cache_find(owner->command_cache, name) != NULL)
+        return 0;
     char* found = NULL;
     int error = ash_external_path_find(shell, name, false, &found);
     if (error == 0 && !ash_command_cache_store(&owner->command_cache, found)) {

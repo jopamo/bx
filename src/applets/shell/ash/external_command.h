@@ -1,6 +1,8 @@
 #ifndef BX_APPLETS_SHELL_ASH_EXTERNAL_COMMAND_H
 #define BX_APPLETS_SHELL_ASH_EXTERNAL_COMMAND_H
 
+#include <stdbool.h>
+
 struct ash_command_resolution;
 struct ash_shell;
 
@@ -11,8 +13,8 @@ int ash_external_command_find(
     char** path_out
 );
 
-/* Search afresh for a slash-free utility and remember a successful match. */
-int ash_external_command_remember(struct ash_shell* shell, const char* name);
+/* Remember a slash-free utility; an explicit hash request refreshes even on a hit. */
+int ash_external_command_remember(struct ash_shell* shell, const char* name, bool refresh);
 
 /*
  * Execute one already resolved pathname without PATH search.

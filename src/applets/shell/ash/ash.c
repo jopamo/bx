@@ -1374,7 +1374,7 @@ static int ash_builtin_hash(struct ash_shell* shell, const struct ash_command* c
         struct ash_command_resolution resolution = ash_command_resolve(shell, name);
         if (resolution.kind == ASH_COMMAND_EXPLICIT_PATH || resolution.kind == ASH_COMMAND_FUNCTION || resolution.kind == ASH_COMMAND_BX_APPLET || ash_command_resolution_is_builtin(&resolution))
             continue;
-        int error = resolution.kind == ASH_COMMAND_PATH_SEARCH ? ash_external_command_remember(shell, name) : ENOENT;
+        int error = resolution.kind == ASH_COMMAND_PATH_SEARCH ? ash_external_command_remember(shell, name, true) : ENOENT;
         if (error != 0) {
             ash_diag(shell, "hash: %s: %s", name, strerror(error));
             status = 1;
@@ -1894,6 +1894,21 @@ static int ash_execute_single_command_forked(
             (void)ash_redirection_transaction_rollback(shell, &saved);
         }
         return 1;
+    }
+    if ((shell->options & ASH_SHELL_OPTION_HASHALL) != 0u && resolution->kind == ASH_COMMAND_PATH_SEARCH && !resolution->default_path) {
+        /* Expand redirections and prefixes first: either can reassign PATH.
+         * A child-only PATH prefix must never populate the parent's binding. */
+        bool private_path = false;
+        for (size_t i = 0; i < command->assignment_count; i++) {
+            if (strncmp(context.assignment_values[i], "PATH=", 5u) == 0) {
+                private_path = true;
+                break;
+            }
+        }
+        if (!private_path) {
+            /* Optional memoization: exec still owns search failures and status. */
+            (void)ash_external_command_remember(shell, resolution->command_name, false);
+        }
     }
     int status = ash_run_foreground_child(shell, job_kind, process_role, ash_command_child_main, &context, prepare_redirections ? &saved : NULL);
     ash_assignment_values_destroy(context.assignment_values, command->assignment_count);
@@ -3162,7 +3177,7 @@ static void ash_print_usage(FILE* stream, const char* progname) {
     else {
         fprintf(
             stream,
-            "Usage: %s [--standalone-applets] [-aCefilnpPsuvx] "
+            "Usage: %s [--standalone-applets] [-aCefhilnpPsuvx] "
             "[-o option-name] [-c command] [script [arg ...]]\n",
             progname
         );
@@ -3187,7 +3202,7 @@ static void ash_print_option_summary(
         fprintf(stream, "Shell options:\n");
         fprintf(
             stream,
-            "\t-aCefilnpPstuv or -c command or -o/+o option-name\n"
+            "\t-aCefhilnpPstuv or -c command or -o/+o option-name\n"
         );
     }
 }
@@ -3201,6 +3216,7 @@ static void ash_print_help(FILE* stream, const char* progname) {
     fprintf(stream, "  -c command   run command string\n");
     fprintf(stream, "  -C           prevent output redirection from replacing files\n");
     fprintf(stream, "  -f           disable pathname expansion\n");
+    fprintf(stream, "  -h           remember external command locations\n");
     fprintf(stream, "  -i           force interactive mode\n");
     fprintf(stream, "  -l           make the shell a login shell\n");
     fprintf(stream, "  -n           parse without execution (ignored when interactive)\n");
@@ -3225,9 +3241,9 @@ static void ash_print_help(FILE* stream, const char* progname) {
         fprintf(stream, "  -x           trace expanded simple commands to stderr (literal PS4 prefix)\n");
     const char* onecmd = strcmp(progname, "bash") == 0 ? "onecmd, " : "";
     fprintf(stream, "  -o option-name\n");
-    fprintf(stream, "               set allexport, errexit, noclobber, noexec, noglob, nounset, %sphysical, pipefail, or %s\n", onecmd, strcmp(progname, "bash") == 0 ? "verbose" : "verbose/xtrace");
+    fprintf(stream, "               set allexport, errexit, hashall, noclobber, noexec, noglob, nounset, %sphysical, pipefail, or %s\n", onecmd, strcmp(progname, "bash") == 0 ? "verbose" : "verbose/xtrace");
     fprintf(stream, "  +o option-name\n");
-    fprintf(stream, "               clear allexport, errexit, noclobber, noexec, noglob, nounset, %sphysical, pipefail, or %s\n", onecmd, strcmp(progname, "bash") == 0 ? "verbose" : "verbose/xtrace");
+    fprintf(stream, "               clear allexport, errexit, hashall, noclobber, noexec, noglob, nounset, %sphysical, pipefail, or %s\n", onecmd, strcmp(progname, "bash") == 0 ? "verbose" : "verbose/xtrace");
     if (strcmp(progname, "bash") == 0) {
         fprintf(stream, "  --verbose    equivalent to -v\n");
     }
