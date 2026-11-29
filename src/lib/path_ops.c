@@ -509,8 +509,11 @@ static const char* bx_path_named_user_home(
     copy[length] = '\0';
     *name_out = copy;
 
-    errno = 0;
-    struct passwd* entry = getpwnam(copy);
+    struct passwd* entry;
+    do {
+        errno = 0;
+        entry = getpwnam(copy);
+    } while (entry == NULL && errno == EINTR);
     *lookup_failed = entry == NULL && errno != 0;
     return entry != NULL ? entry->pw_dir : NULL;
 }
