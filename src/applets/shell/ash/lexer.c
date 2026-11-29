@@ -1874,18 +1874,13 @@ scanner_error:
     return scanner_result;
 }
 
-static enum ash_lexer_result ash_lexer_scan_dollar(
-    struct ash_lexer* lexer,
-    struct ash_word* word,
-    enum ash_quote_kind quote
-) {
+static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, struct ash_word* word, enum ash_quote_kind quote, bool backquote_escape_double_quote) {
     if (ash_lexer_starts_with(lexer, "${")) {
-        return ash_lexer_scan_matched(
-            lexer,
-            word,
-            quote,
-            ASH_MATCH_PARAMETER
-        );
+        enum ash_lexer_result result = ash_lexer_scan_matched(lexer, word, quote, ASH_MATCH_PARAMETER);
+        if (result == ASH_LEXER_TOKEN) {
+            word->parts[word->count - 1u].backquote_escape_double_quote = backquote_escape_double_quote;
+        }
+        return result;
     }
     if (ash_lexer_starts_with(lexer, "$((")) {
         return ash_lexer_scan_matched(
@@ -2184,7 +2179,7 @@ static enum ash_lexer_result ash_lexer_scan_double_quote(struct ash_lexer* lexer
             }
         }
         if (ch == '$') {
-            enum ash_lexer_result result = ash_lexer_scan_dollar(lexer, word, here_document ? ASH_QUOTE_NONE : quote);
+            enum ash_lexer_result result = ash_lexer_scan_dollar(lexer, word, here_document ? ASH_QUOTE_NONE : quote, delimited);
             if (result != ASH_LEXER_TOKEN) {
                 return result;
             }
@@ -2293,7 +2288,7 @@ static enum ash_lexer_result ash_lexer_scan_backslash(
         );
 }
 
-static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, bool double_quoted) {
+static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, bool double_quoted, bool backquote_escape_double_quote) {
     while (!ash_lexer_at_end(lexer)) {
         ash_lexer_skip_line_continuations(lexer);
         if (ash_lexer_at_end(lexer)) {
@@ -2320,10 +2315,13 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
             result = ash_lexer_scan_double_quote(lexer, word, ASH_QUOTE_LOCALE, true, false);
         }
         else if (ch == '$') {
-            result = ash_lexer_scan_dollar(lexer, word, double_quoted ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE);
+            result = ash_lexer_scan_dollar(lexer, word, double_quoted ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE, backquote_escape_double_quote);
         }
         else if (ch == '`') {
             result = ash_lexer_scan_matched(lexer, word, double_quoted ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE, ASH_MATCH_BACKQUOTE);
+            if (result == ASH_LEXER_TOKEN) {
+                word->parts[word->count - 1u].backquote_escape_double_quote = backquote_escape_double_quote;
+            }
         }
         else {
             struct ash_source_location location = ash_lexer_current_location(lexer);
@@ -2417,7 +2415,7 @@ static enum ash_lexer_result ash_lexer_scan_extglob(
             result = ash_lexer_scan_double_quote(lexer, word, ASH_QUOTE_LOCALE, true, false);
         }
         else if (ch == '$') {
-            result = ash_lexer_scan_dollar(lexer, word, ASH_QUOTE_NONE);
+            result = ash_lexer_scan_dollar(lexer, word, ASH_QUOTE_NONE, false);
         }
         else if (ch == '`') {
             result = ash_lexer_scan_matched(
@@ -2523,7 +2521,7 @@ static enum ash_lexer_result ash_lexer_scan_word(
             result = ash_lexer_scan_double_quote(lexer, &token->word, ASH_QUOTE_LOCALE, true, false);
         }
         else if (ch == '$') {
-            result = ash_lexer_scan_dollar(lexer, &token->word, ASH_QUOTE_NONE);
+            result = ash_lexer_scan_dollar(lexer, &token->word, ASH_QUOTE_NONE, false);
         }
         else if (ch == '`') {
             result = ash_lexer_scan_matched(
@@ -2739,13 +2737,13 @@ enum ash_lexer_result ash_lexer_scan_here_document(struct ash_lexer* lexer, stru
     return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_here_document_active(lexer, word, strip_tabs));
 }
 
-enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, bool double_quoted) {
+enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, bool double_quoted, bool backquote_escape_double_quote) {
     ash_word_init(word, ash_lexer_current_location(lexer));
     locale_t previous;
     if (!ash_lexer_locale_enter(lexer, &previous)) {
         return ASH_LEXER_ERROR;
     }
-    return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_parameter_operand_active(lexer, word, double_quoted));
+    return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_parameter_operand_active(lexer, word, double_quoted, backquote_escape_double_quote));
 }
 
 enum ash_lexer_fragment_result ash_lexer_classify_fragment_with_options(

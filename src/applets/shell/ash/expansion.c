@@ -1189,7 +1189,8 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
         return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     lexer.length = length - 1u;
-    if (ash_lexer_scan_parameter_operand(&lexer, word, double_quoted) != ASH_LEXER_TOKEN) {
+    bool backquote_escape_double_quote = double_quoted && part->backquote_escape_double_quote && ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX);
+    if (ash_lexer_scan_parameter_operand(&lexer, word, double_quoted, backquote_escape_double_quote) != ASH_LEXER_TOKEN) {
         if (lexer.error != NULL && strcmp(lexer.error, "out of memory") == 0) {
             return ash_expansion_oom(shell);
         }

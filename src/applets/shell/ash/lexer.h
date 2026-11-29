@@ -158,13 +158,15 @@ enum ash_lexer_result ash_lexer_scan_here_document(
 /*
  * Scan a bounded parameter-operator operand, preserving internal quotes.
  * Removal ignores enclosing quotes; other operators pass their inherited
- * double-quote context. Reject unescaped inner double quotes in that context,
- * for which SC 2.2.3 leaves behavior unspecified.
+ * double-quote context and whether it also applies inside backquotes.
+ * Reject unescaped inner double quotes in that context, for which SC 2.2.3
+ * leaves behavior unspecified.
  */
 enum ash_lexer_result ash_lexer_scan_parameter_operand(
     struct ash_lexer* lexer,
     struct ash_word* word,
-    bool double_quoted
+    bool double_quoted,
+    bool backquote_escape_double_quote
 );
 void ash_token_destroy(struct ash_token* token);
 const char* ash_token_kind_name(enum ash_token_kind kind);
