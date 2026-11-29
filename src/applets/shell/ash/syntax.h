@@ -89,6 +89,8 @@ struct ash_word_part {
     /* Retain body-reading policy when re-lexing nested operands. */
     bool here_document_source;
     bool here_document_strip_tabs;
+    /* Quote state at the operator of a quote-formed document reference. */
+    bool operand_inner_quote;
     /* Outer double-quote escape context for backquotes or parameter operands. */
     bool backquote_escape_double_quote;
 };

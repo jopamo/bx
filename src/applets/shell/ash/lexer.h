@@ -162,12 +162,13 @@ enum ash_operand_quote_mode {
     ASH_OPERAND_DOUBLE_QUOTED,
     ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES,
     ASH_OPERAND_BASH_DOUBLE_QUOTED,
+    ASH_OPERAND_BASH_INNER_QUOTED,
 };
 /*
  * Scan a bounded parameter-operator operand, preserving internal quotes.
  * Removal ignores enclosing quotes. In an inherited double-quote context,
- * only the Bash mode removes paired inner double quotes before finishing
- * an unbraced parameter name.
+ * the Bash modes remove paired inner double quotes before finishing an
+ * unbraced parameter name. INNER_QUOTED starts inside such a pair.
  */
 enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode);
 void ash_token_destroy(struct ash_token* token);

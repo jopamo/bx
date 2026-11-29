@@ -1384,7 +1384,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     enum ash_operand_quote_mode mode = ASH_OPERAND_UNQUOTED;
     if (double_quoted) {
         if (ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
-            mode = ASH_OPERAND_BASH_DOUBLE_QUOTED;
+            mode = part->operand_inner_quote ? ASH_OPERAND_BASH_INNER_QUOTED : ASH_OPERAND_BASH_DOUBLE_QUOTED;
         }
         else {
             mode = part->backquote_escape_double_quote ? ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES : ASH_OPERAND_DOUBLE_QUOTED;
