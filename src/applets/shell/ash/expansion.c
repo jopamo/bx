@@ -1159,6 +1159,12 @@ static bool ash_parameter_is(const struct ash_word_part* part, char parameter) {
                                                 (part->length == 4u && part->text[0] == '$' && part->text[1] == '{' && part->text[2] == parameter && part->text[3] == '}'));
 }
 
+/* A Bash alternative protects the positional bytes of unquoted $@ when
+ * the IFS join character exists and differs from its space separator. */
+static bool ash_operand_at_protects_members(const char* ifs) {
+    return ifs != NULL && *ifs != '\0' && *ifs != ' ';
+}
+
 /* Error words report fields, without pathname expansion. Keep source text
  * literal, but split an unquoted selected substitution, including its text. */
 static bool ash_operand_expand_part(struct ash_shell* shell, struct ash_operand_frames* frames, const struct ash_word_part* part, bool literal, struct bx_text_buffer* component, int* status) {
@@ -1191,7 +1197,7 @@ static bool ash_operand_expand_part(struct ash_shell* shell, struct ash_operand_
         bool nested_at = at && frame != owner;
         if (!ash_append_positionals_joined(shell, nested_at ? '@' : '*', component))
             return false;
-        bool split = !nested_at || ifs == NULL || *ifs == ' ';
+        bool split = !nested_at || !ash_operand_at_protects_members(ifs);
         return ash_expansion_components_push(shell, &owner->message, component, split, false, false);
     }
     if (!(literal ? ash_expansion_append_span(shell, component, part->text, part->length) : ash_expand_part(shell, part, component, status)))
@@ -2236,8 +2242,9 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             if ((positionals == NULL || positionals->count == 0u) && !ash_collect_empty_list(shell, frame, components)) {
                 goto fail;
             }
+            bool protect = quoted || (frame->operand && ash_parameter_is(part, '@') && ash_shell_policy_is_bash(&shell->policy) && ash_operand_at_protects_members(ash_var_get(shell, "IFS")));
             for (size_t j = 0u; positionals != NULL && j < positionals->count; j++) {
-                if (!ash_expansion_append_text(shell, &component, positionals->values[j]) || !ash_expansion_components_push(shell, components, &component, !quoted, quoted, j != 0u)) {
+                if (!ash_expansion_append_text(shell, &component, positionals->values[j]) || !ash_expansion_components_push(shell, components, &component, !protect, protect, j != 0u)) {
                     goto fail;
                 }
             }
