@@ -142,7 +142,7 @@ struct ash_shell {
     pid_t last_async_pid;
     int last_status;
     /* Set at child detachment; input-unit errors cannot resume a fork child. */
-    bool forked_execution;
+    enum { ASH_PROCESS_CURRENT_SHELL, ASH_PROCESS_FORKED_SHELL, ASH_PROCESS_TOP_LEVEL_UTILITY } forked_execution;
     /* Dynamically scoped execution suppression, independent of the -e bit. */
     bool errexit_suppressed;
     /* Ignored eval/source calls also mask diagnostic-triggered termination. */

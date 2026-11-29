@@ -374,7 +374,7 @@ void ash_shell_context_detach_after_fork(struct ash_shell* shell) {
     ash_traps_detach_after_fork(shell);
     shell->exit_trap_defer_depth = 0u;
     bx_fd_transaction_stack_discard(&shell->redirections);
-    shell->forked_execution = true;
+    shell->forked_execution = ASH_PROCESS_FORKED_SHELL;
     assert(ash_shell_context_invariants(shell));
 }
 

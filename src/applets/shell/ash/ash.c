@@ -1804,7 +1804,10 @@ struct ash_command_child_context {
 
 static int ash_command_child_main(void* user_data) {
     struct ash_command_child_context* context = user_data;
+    bool top_level_redirections = !context->shell->forked_execution && context->command->redir_count != 0u;
     ash_shell_context_detach_after_fork(context->shell);
+    if (top_level_redirections)
+        context->shell->forked_execution = ASH_PROCESS_TOP_LEVEL_UTILITY;
     int status = ash_execute_in_child(context->shell, context->command, &context->resolution, &context->applet_plan, context->assignment_values);
     return ash_finish_execution(context->shell, status);
 }
@@ -1883,7 +1886,9 @@ static int ash_execute_single_command_forked(
     struct ash_redirection_transaction saved;
     ash_redirection_transaction_init(&saved);
     struct ash_command prepared = *command;
-    bool prepare_redirections = command->redir_count != 0u;
+    /* Default Bash prepares prefixes and traces in the caller, then expands
+     * redirections in the utility child. POSIX setup stays caller-owned. */
+    bool prepare_redirections = command->redir_count != 0u && (!ash_shell_policy_is_bash(&shell->policy) || ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX));
     if (prepare_redirections) {
         if (ash_redirection_transaction_apply(shell, command, &saved) != 0) {
             return 1;
@@ -1904,7 +1909,7 @@ static int ash_execute_single_command_forked(
         return 1;
     }
     if ((shell->options & ASH_SHELL_OPTION_HASHALL) != 0u && resolution->kind == ASH_COMMAND_PATH_SEARCH && !resolution->default_path) {
-        /* Expand redirections and prefixes first: either can reassign PATH.
+        /* Caller-owned expansions can reassign PATH.
          * A child-only PATH prefix must never populate the parent's binding. */
         bool private_path = false;
         for (size_t i = 0; i < command->assignment_count; i++) {

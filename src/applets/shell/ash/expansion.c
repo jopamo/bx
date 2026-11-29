@@ -34,7 +34,9 @@ static bool ash_expansion_fail(struct ash_shell* shell, bool terminate_context) 
     bool errexit = ash_expansion_errexit(shell);
     if (shell->forked_execution || terminate_context || errexit) {
         shell->should_exit = true;
-        shell->requested_exit_status = shell->forked_execution || errexit ? 1 : 127;
+        /* Utility setup is isolated, but a fatal top-level diagnostic still
+         * has the caller's status. Inside a subshell the same error is 1. */
+        shell->requested_exit_status = terminate_context && !errexit && shell->forked_execution != ASH_PROCESS_FORKED_SHELL ? 127 : 1;
     }
     else {
         ash_control_discard_unit(shell, 1);
