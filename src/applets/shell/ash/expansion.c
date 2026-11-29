@@ -293,9 +293,10 @@ static bool ash_parameter_reference_parse(const char* input, struct ash_paramete
     }
     *reference = (struct ash_parameter_reference){0};
     size_t position = 2u;
-    bool count_operator = input[position] == '#' && (input[position + 1u] == ':' ||
-                                                     (input[position + 1u] != '\0' && strchr("-+?=", input[position + 1u]) != NULL && input[position + 2u] != '\0' && input[position + 2u] != '}'));
-    reference->measure = input[position] == '#' && input[position + 1u] != '}' && !count_operator;
+    if (input[position] == '#') {
+        char next = input[position + 1u];
+        reference->measure = next != '}' && !ash_count_parameter_has_operator(next, next != '\0' ? input[position + 2u] : '\0');
+    }
     position += reference->measure ? 1u : 0u;
     reference->start = position;
     reference->numbered = isdigit((unsigned char)input[position]) != 0;
@@ -687,7 +688,9 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
     size_t position = reference.end;
     char removal = part->text[position];
     if (removal == '#' || removal == '%') {
-        if (part->length == 0u || part->text[part->length - 1u] != '}' || (reference.special && strchr("#@*", part->text[reference.start]) != NULL)) {
+        char parameter = part->text[reference.start];
+        if (part->length == 0u || part->text[part->length - 1u] != '}' ||
+            (reference.special && (parameter == '@' || parameter == '*' || (parameter == '#' && !ash_shell_policy_is_bash(&shell->policy))))) {
             return ash_expansion_bad_substitution(shell, part->text);
         }
         selection->kind = ASH_PARAMETER_SELECTED_WORD;

@@ -6,6 +6,10 @@
 
 #include "applets/shell/ash/syntax.h"
 
+bool ash_count_parameter_has_operator(char next, char following) {
+    return next == ':' || (next != '\0' && strchr("-+?=#%", next) != NULL && following != '\0' && following != '}');
+}
+
 struct ash_reserved_word_entry {
     enum ash_reserved_word word;
     const char* spelling;

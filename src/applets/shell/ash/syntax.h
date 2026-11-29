@@ -6,6 +6,9 @@
 
 struct ash_source_identity;
 
+/* At the start of ${#...}, distinguish the count from a length operator. */
+bool ash_count_parameter_has_operator(char next, char following);
+
 /* Shell names use portable characters, independently of LC_CTYPE. */
 static inline bool ash_is_name_start(unsigned char ch) {
     return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_';

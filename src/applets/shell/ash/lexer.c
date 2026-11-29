@@ -1938,8 +1938,16 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
     position++;
     char ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
     if (ch == '#') {
-        position++;
-        ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
+        size_t next_position = position + 1u;
+        bool next_quote = quoted;
+        char next = ash_lexer_operand_parameter_byte(lexer, &next_position, &next_quote);
+        size_t lookahead = next_position + (next != '\0');
+        bool lookahead_quote = next_quote;
+        if (next != '}' && !ash_count_parameter_has_operator(next, ash_lexer_operand_parameter_byte(lexer, &lookahead, &lookahead_quote))) {
+            position = next_position;
+            quoted = next_quote;
+            ch = next;
+        }
     }
     if (ash_is_name_char((unsigned char)ch)) {
         do {
