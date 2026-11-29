@@ -323,7 +323,7 @@ Awkfloat setfval(Cell *vp, Awkfloat f)	/* set float val of a Cell */
 	}
 	if (freeable(vp))
 		xfree(vp->sval); /* free any previous string */
-	vp->tval &= ~(STR|CONVC|CONVO); /* mark string invalid */
+	vp->tval &= ~(STR|CONVC|CONVO|NUMCACHE); /* mark string invalid */
 	vp->fmt = NULL;
 	vp->tval |= NUM;	/* mark number ok */
 	if (f == -0)  /* who would have thought this possible? */
@@ -373,7 +373,7 @@ char *setsval(Cell *vp, const char *s)	/* set string val of a Cell */
 	t = s ? tostring(s) : tostring("");	/* in case it's self-assign */
 	if (freeable(vp))
 		xfree(vp->sval);
-	vp->tval &= ~(NUM|DONTFREE|CONVC|CONVO);
+	vp->tval &= ~(NUM|DONTFREE|CONVC|CONVO|NUMCACHE);
 	vp->tval |= STR;
 	vp->fmt = NULL;
 	DPRINTF("setsval %p: %s = \"%s (%p) \", t=%o r,f=%d,%d\n",
@@ -404,7 +404,7 @@ Awkfloat getfval(Cell *vp)	/* get float val of a Cell */
 		if (is_valid_number(vp->sval, true, & no_trailing, & fval)) {
 			vp->fval = fval;
 			if (no_trailing && !(vp->tval&CON))
-				vp->tval |= NUM;	/* make NUM only sparingly */
+				vp->tval |= NUM | NUMCACHE;
 		} else
 			vp->fval = 0.0;
 	}

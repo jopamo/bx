@@ -108,7 +108,7 @@ typedef struct Cell {
 	char	*nval;		/* name, for variables only */
 	char	*sval;		/* string value */
 	Awkfloat fval;		/* value as number */
-	int	 tval;		/* type info: STR|NUM|ARR|FCN|FLD|CON|DONTFREE|CONVC|CONVO */
+	int	 tval;		/* type and representation flags */
 	char	*fmt;		/* CONVFMT/OFMT value used to convert from number */
 	struct Cell *cnext;	/* ptr to next if chained */
 } Cell;
@@ -146,6 +146,7 @@ extern Cell	*symtabloc;	/* SYMTAB */
 #define	REC	0200	/* this is $0 */
 #define CONVC	0400	/* string was converted from number via CONVFMT */
 #define CONVO	01000	/* string was converted from number via OFMT */
+#define NUMCACHE 02000	/* NUM was cached by coercing a plain string */
 
 
 /* function types */

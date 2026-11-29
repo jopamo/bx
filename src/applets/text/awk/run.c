@@ -297,7 +297,7 @@ Cell *call(Node **a, int n)	/* function call.  very kludgy and fragile */
 					tempfree(t);
 				} else {
 					oargs[i]->tval = t->tval;
-					oargs[i]->tval &= ~(STR|NUM|DONTFREE);
+					oargs[i]->tval &= ~(STR|NUM|DONTFREE|NUMCACHE);
 					oargs[i]->sval = t->sval;
 					tempfree(t);
 				}
@@ -371,7 +371,7 @@ Cell *jump(Node **a, int n)	/* break, continue, next, nextfile, return */
 			if ((y->tval & (STR|NUM)) == (STR|NUM)) {
 				setsval(frp->retval, getsval(y));
 				frp->retval->fval = getfval(y);
-				frp->retval->tval |= NUM;
+				frp->retval->tval |= y->tval & (NUM|NUMCACHE);
 			}
 			else if (y->tval & STR)
 				setsval(frp->retval, getsval(y));
@@ -517,7 +517,7 @@ Cell *array(Node **a, int n)	/* a[0] is symtab, a[1] is list of subscripts */
 		DPRINTF("making %s into an array\n", NN(x->nval));
 		if (freeable(x))
 			xfree(x->sval);
-		x->tval &= ~(STR|NUM|DONTFREE);
+		x->tval &= ~(STR|NUM|DONTFREE|NUMCACHE);
 		x->tval |= ARR;
 		x->sval = (char *) makesymtab(NSYMTAB);
 	}
@@ -563,7 +563,7 @@ Cell *intest(Node **a, int n)	/* a[0] is index (list), a[1] is symtab */
 		DPRINTF("making %s into an array\n", ap->nval);
 		if (freeable(ap))
 			xfree(ap->sval);
-		ap->tval &= ~(STR|NUM|DONTFREE);
+		ap->tval &= ~(STR|NUM|DONTFREE|NUMCACHE);
 		ap->tval |= ARR;
 		ap->sval = (char *) makesymtab(NSYMTAB);
 	}
@@ -1544,10 +1544,11 @@ Cell *assign(Node **a, int n)	/* a[0] = a[1], a[0] += a[1], etc. */
 		if (x == y && !(x->tval & (FLD|REC)) && x != nfloc)
 			;	/* self-assignment: leave alone unless it's a field or NF */
 		else if ((y->tval & (STR|NUM)) == (STR|NUM)) {
+			int flags = y->tval & (NUM|NUMCACHE);
 			yf = getfval(y);
 			setsval(x, getsval(y));
 			x->fval = yf;
-			x->tval |= NUM;
+			x->tval |= flags;
 		}
 		else if (isstr(y))
 			setsval(x, getsval(y));
@@ -1695,11 +1696,12 @@ Cell *split(Node **a, int nnn)	/* split(a[0], a[1], a[2]); a[3] is type */
 	}
 	sep = *fs;
 	ap = execute(a[1]);	/* array name */
-/* BUG 7/26/22: this appears not to reset array: see C1/asplit */
-	freesymtab(ap);
+	if (isarr(ap))
+		freesymtab(ap);
+	else if (freeable(ap))
+		xfree(ap->sval);
 	DPRINTF("split: s=|%s|, a=%s, sep=|%s|\n", s, NN(ap->nval), fs);
-	ap->tval &= ~STR;
-	ap->tval |= ARR;
+	ap->tval = ARR;
 	ap->sval = (char *) makesymtab(NSYMTAB);
 
 	n = 0;
@@ -2187,7 +2189,7 @@ static Cell *sort_indices(Node *args)
 
 static Awkfloat string_to_number(Cell *x)
 {
-	if (isnum(x))
+	if (isnum(x) && !(x->tval & NUMCACHE))
 		return getfval(x);
 
 	const char *s = getsval(x);

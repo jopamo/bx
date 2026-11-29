@@ -870,8 +870,9 @@ bool is_valid_number(const char *s, bool trailing_stuff_ok,
 	while (isspace((int) *s))
 		s++;
 
-	/* no hex floating point, sorry */
-	if (s[0] == '0' && tolower(s[1]) == 'x' && isxdigit(s[2]))
+	/* Only strtonum() interprets a hexadecimal prefix. */
+	const char *digits = s + (s[0] == '+' || s[0] == '-');
+	if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
 		return false;
 
 	/* allow +nan, -nan, +inf, -inf, any other letter, no */
