@@ -51,15 +51,21 @@ static int ash_external_path_search(struct ash_shell* shell, char** argv, const 
         path = ash_var_get(shell, "PATH");
     }
 
+    char* format_error_path = NULL;
     int lookup_error = path != NULL ?
         bx_child_exec_file_argv_in_path(
             command,
             argv,
             path,
-            BX_CHILD_PATH_SEARCH_CONTINUE_ON_ERROR
+            BX_CHILD_PATH_SEARCH_CONTINUE_ON_ERROR, &format_error_path
         ) :
         ENOENT;
     free(standard);
+    if (format_error_path != NULL) {
+        ash_exec_error(shell, format_error_path, lookup_error);
+        free(format_error_path);
+        return 126;
+    }
     if (lookup_error == ENOMEM) {
         ash_diag_oom(shell);
         return 126;

@@ -201,7 +201,7 @@ static int bx_child_exec_file_argv_search(
     const char *path,
     enum bx_child_path_search_mode mode,
     bool explicit_current_directory,
-    char **found);
+    char **found, char **format_error_path);
 
 int bx_child_exec_file_argv(const char *executable, char *const *argv) {
     if (!executable || !argv || !argv[0])
@@ -214,7 +214,7 @@ int bx_child_exec_file_argv(const char *executable, char *const *argv) {
         path = BX_CHILD_DEFAULT_PATH;
     return bx_child_exec_file_argv_search(
         executable, argv, environ, path,
-        BX_CHILD_PATH_SEARCH_STOP_ON_ERROR, false, NULL);
+        BX_CHILD_PATH_SEARCH_STOP_ON_ERROR, false, NULL, NULL);
 }
 
 int bx_child_exec_argv_envp(char *const *argv,
@@ -237,7 +237,7 @@ int bx_child_exec_file_argv_envp(const char *executable,
         path = BX_CHILD_DEFAULT_PATH;
     return bx_child_exec_file_argv_search(
         executable, argv, envp, path,
-        BX_CHILD_PATH_SEARCH_STOP_ON_ERROR, false, NULL);
+        BX_CHILD_PATH_SEARCH_STOP_ON_ERROR, false, NULL, NULL);
 }
 
 static int bx_child_check_executable(const char *path) {
@@ -256,14 +256,21 @@ static int bx_child_exec_file_argv_search(
     const char *path,
     enum bx_child_path_search_mode mode,
     bool explicit_current_directory,
-    char **found) {
+    char **found, char **format_error_path) {
     if (!executable || (!found && (!argv || !argv[0] || !envp)) || !path ||
         (mode != BX_CHILD_PATH_SEARCH_STOP_ON_ERROR &&
          mode != BX_CHILD_PATH_SEARCH_CONTINUE_ON_ERROR))
         return EINVAL;
     if (strchr(executable, '/')) {
-        if (!found)
-            return bx_child_exec_file_argv_envp_exact(executable, argv, envp);
+        if (!found) {
+            int error = bx_child_exec_file_argv_envp_exact(executable, argv, envp);
+            if (error == ENOEXEC && format_error_path) {
+                *format_error_path = strdup(executable);
+                if (!*format_error_path)
+                    return ENOMEM;
+            }
+            return error;
+        }
         int error = bx_child_check_executable(executable);
         if (error != 0)
             return error;
@@ -319,6 +326,10 @@ static int bx_child_exec_file_argv_search(
         } else {
             execve(candidate_path, argv, envp);
             err = errno != 0 ? errno : EIO;
+            if (err == ENOEXEC && format_error_path) {
+                *format_error_path = candidate_path;
+                return err;
+            }
         }
         free(candidate_path);
 
@@ -343,16 +354,18 @@ int bx_child_exec_file_argv_in_path(
     const char *executable,
     char *const *argv,
     const char *path,
-    enum bx_child_path_search_mode mode) {
+    enum bx_child_path_search_mode mode, char **format_error_path) {
+    if (format_error_path)
+        *format_error_path = NULL;
     return bx_child_exec_file_argv_search(
-        executable, argv, environ, path, mode, true, NULL);
+        executable, argv, environ, path, mode, true, NULL, format_error_path);
 }
 
 int bx_child_find_executable(const char *name, const char *path,
                              enum bx_child_path_search_mode mode, char **found) {
     *found = NULL;
     return bx_child_exec_file_argv_search(
-        name, NULL, NULL, path ? path : BX_CHILD_DEFAULT_PATH, mode, true, found);
+        name, NULL, NULL, path ? path : BX_CHILD_DEFAULT_PATH, mode, true, found, NULL);
 }
 
 static int bx_child_internal_fd_pair(int pair[2]) {

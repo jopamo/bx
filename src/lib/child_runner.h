@@ -162,12 +162,14 @@ int bx_child_exec_file_argv(const char *executable, char *const *argv);
  * Search the caller-supplied PATH without consulting process-global
  * environment state. Empty components are executed as explicit ./name
  * candidates so the caller-visible candidate identity remains stable.
+ * With format_error_path, stop on ENOEXEC and transfer the selected pathname
+ * to the caller. All other failures leave the output NULL.
  */
 int bx_child_exec_file_argv_in_path(
     const char *executable,
     char *const *argv,
     const char *path,
-    enum bx_child_path_search_mode mode);
+    enum bx_child_path_search_mode mode, char **format_error_path);
 /* Look up an executable without running it. A NULL path selects the same
  * default as exec. Returns an errno or transfers ownership through found. */
 int bx_child_find_executable(const char *name, const char *path,
