@@ -69,7 +69,8 @@ bool ash_shell_policy_noninteractive_posix(
     const struct ash_shell_policy* policy
 );
 bool ash_shell_policy_globs_redirections(
-    const struct ash_shell_policy* policy
+    const struct ash_shell_policy* policy,
+    bool forked_execution
 );
 
 #endif /* BX_APPLETS_SHELL_ASH_SHELL_POLICY_H */
