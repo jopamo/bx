@@ -78,10 +78,11 @@ enum ash_word_part_kind {
     ASH_WORD_PROCESS_SUBSTITUTION,
 };
 
-/* Inner double-quote state at each boundary of a document operator word. */
+/* Physical boundaries of a quote-formed document operator word. */
 struct ash_operand_quotes {
     bool start;
     bool end;
+    bool escaped_brace; /* The closing delimiter occupies two source bytes. */
 };
 
 struct ash_word_part {

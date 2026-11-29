@@ -1346,13 +1346,14 @@ fail:
 static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash_word_part* part, size_t operand_position, bool double_quoted, struct ash_word* word) {
     const char* source = part->raw_source != NULL ? part->raw_source : part->text;
     size_t length = part->raw_source != NULL ? part->raw_length : part->length;
-    if (length == 0u || source[length - 1u] != '}') {
+    size_t delimiter_length = part->operand_quotes.escaped_brace ? 2u : 1u;
+    if (length < delimiter_length || source[length - 1u] != '}' || (part->operand_quotes.escaped_brace && source[length - 2u] != '\\')) {
         return ash_expansion_bad_substitution(shell, part->text);
     }
     size_t position = 0u;
     bool joined_header = false;
     for (size_t logical = 0u; logical < operand_position;) {
-        if (position >= length - 1u) {
+        if (position >= length - delimiter_length) {
             return ash_expansion_bad_substitution(shell, part->text);
         }
         if (source[position] == '\\' && source[position + 1u] == '\n') {
@@ -1386,7 +1387,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
         ash_diag_expansion(shell, "parameter operand source position overflow");
         return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
-    lexer.length = length - 1u;
+    lexer.length = length - delimiter_length;
     enum ash_operand_quote_mode mode = ASH_OPERAND_UNQUOTED;
     if ((double_quoted || joined_header) && ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
         mode = double_quoted ? ASH_OPERAND_BASH_DOUBLE_QUOTED : ASH_OPERAND_BASH_DOCUMENT_PATTERN;

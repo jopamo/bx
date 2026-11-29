@@ -523,7 +523,8 @@ static int ash_word_extend_span(
     return 0;
 }
 
-static int ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote, struct ash_source_location location, const char* text, size_t length, size_t joined_prefix) {
+static int
+ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote, struct ash_source_location location, const char* text, size_t length, size_t joined_prefix, bool escaped_brace) {
     if (length == SIZE_MAX) {
         errno = ENOMEM;
         return -1;
@@ -555,7 +556,7 @@ static int ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_
         }
         /* The parameter scanner includes these bytes only when their
          * removal exposes a parameter byte. Keep the source spelling below. */
-        if (i < joined_prefix && (ch == '"' || ch == '\\')) {
+        if ((i < joined_prefix && (ch == '"' || ch == '\\')) || (escaped_brace && length - i == 2u)) {
             i++;
             continue;
         }
@@ -973,7 +974,7 @@ static int ash_word_append_matched_span(struct ash_word* word,
                                         size_t body_start,
                                         size_t body_end) {
     if (root == ASH_MATCH_PARAMETER) {
-        int result = ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, 0u);
+        int result = ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, 0u, false);
         if (result == 0) {
             word->parts[word->count - 1u].here_document_source = lexer->here_document_source;
             word->parts[word->count - 1u].here_document_strip_tabs = lexer->here_document_strip_tabs;
@@ -1940,6 +1941,7 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
         }
     }
     bool operand_start_quote = quoted;
+    bool escaped_brace = false;
     if (ch != '\0' && strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
         enum ash_quote_kind operand_quote = ch == '#' || ch == '%' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
         ash_lexer_advance_count(lexer, prefix_end - lexer->offset);
@@ -1958,9 +1960,13 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
             }
             else if (ch == '\\') {
                 char next = ash_lexer_peek(lexer, 1u);
-                /* A brace or single quote exposed by removal can change
-                 * the boundary. Leave those to the outer operand scanner. */
-                if (next == '\0' || next == '}' || next == '\'')
+                if (next == '}' && quoted) {
+                    /* Removing this escape exposes the closing delimiter. */
+                    (void)ash_lexer_advance(lexer);
+                    escaped_brace = true;
+                    continue;
+                }
+                if (next == '\0' || next == '\'')
                     break;
                 ash_lexer_advance_count(lexer, operand_quote == ASH_QUOTE_NONE || ash_quoted_operand_escapes(quoted, next) ? 2u : 1u);
             }
@@ -1976,7 +1982,7 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
         return ASH_LEXER_TOKEN;
     if (ch == '}' || position == lexer->length) {
         ash_lexer_advance_count(lexer, position + (ch == '}') - lexer->offset);
-        *quotes = (struct ash_operand_quotes){.start = operand_start_quote, .end = quoted};
+        *quotes = (struct ash_operand_quotes){.start = operand_start_quote, .end = quoted, .escaped_brace = escaped_brace};
         *joined_end = prefix_end;
         return ch == '}' ? ASH_LEXER_TOKEN : ASH_LEXER_END;
     }
@@ -2058,7 +2064,7 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
     else {
         (void)ash_lexer_advance_logical(lexer);
     }
-    if (ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, joined_end != 0u ? joined_end - start : 0u) != 0) {
+    if (ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, joined_end != 0u ? joined_end - start : 0u, operand_quotes.escaped_brace) != 0) {
         return ash_lexer_fail(
             lexer,
             ASH_LEXER_ERROR,
