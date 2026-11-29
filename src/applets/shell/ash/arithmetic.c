@@ -574,7 +574,8 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
             error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, diagnostic);
         }
         bool logical = operator == ARITH_LOGICAL_OR || operator == ARITH_LOGICAL_AND;
-        if (error == NULL && logical && !suppressed) {
+        /* Bash reads the left value before RHS writes, except for plain '='. */
+        if (error == NULL && !suppressed && (logical || (bash && operator != ARITH_ASSIGN))) {
             error = ash_arithmetic_resolve(shell, &values.entries[values.count - 1u], diagnostic);
         }
         if (error == NULL && !ash_arithmetic_push(&operators, (struct ash_arithmetic_entry){.operator = operator, .suppressed = suppressed})) {
