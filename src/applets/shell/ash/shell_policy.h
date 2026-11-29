@@ -65,6 +65,7 @@ bool ash_shell_policy_allows_startup(
 );
 bool ash_shell_policy_reads_bash_env(const struct ash_shell_policy* policy);
 bool ash_shell_policy_runs_prompt_command(const struct ash_shell_policy* policy);
+bool ash_shell_policy_allows_prompt_substitutions(const struct ash_shell_policy* policy);
 bool ash_shell_policy_reads_env(const struct ash_shell_policy* policy);
 bool ash_shell_policy_noninteractive_posix(
     const struct ash_shell_policy* policy,

@@ -117,9 +117,12 @@ bool ash_shell_policy_allows_startup(
         );
 }
 
+static bool ash_shell_policy_allows_env_hooks(const struct ash_shell_policy* policy) {
+    return ash_shell_policy_allows_startup(policy) && !ash_shell_policy_has(policy, ASH_SHELL_POLICY_PRIVILEGED);
+}
+
 static bool ash_shell_policy_allows_bash_hooks(const struct ash_shell_policy* policy) {
-    return ash_shell_policy_allows_startup(policy) && ash_shell_policy_is_bash(policy) && !ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX) &&
-           !ash_shell_policy_has(policy, ASH_SHELL_POLICY_PRIVILEGED);
+    return ash_shell_policy_allows_env_hooks(policy) && ash_shell_policy_is_bash(policy) && !ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX);
 }
 
 bool ash_shell_policy_reads_bash_env(const struct ash_shell_policy* policy) {
@@ -130,9 +133,12 @@ bool ash_shell_policy_runs_prompt_command(const struct ash_shell_policy* policy)
     return ash_shell_policy_allows_bash_hooks(policy) && ash_shell_policy_has(policy, ASH_SHELL_POLICY_INTERACTIVE);
 }
 
+bool ash_shell_policy_allows_prompt_substitutions(const struct ash_shell_policy* policy) {
+    return ash_shell_policy_allows_env_hooks(policy);
+}
+
 bool ash_shell_policy_reads_env(const struct ash_shell_policy* policy) {
-    return ash_shell_policy_allows_startup(policy) && ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX) &&
-           ash_shell_policy_has(policy, ASH_SHELL_POLICY_INTERACTIVE) && !ash_shell_policy_has(policy, ASH_SHELL_POLICY_PRIVILEGED);
+    return ash_shell_policy_allows_env_hooks(policy) && ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX) && ash_shell_policy_has(policy, ASH_SHELL_POLICY_INTERACTIVE);
 }
 
 bool ash_shell_policy_noninteractive_posix(const struct ash_shell_policy* policy, bool forked_execution) {

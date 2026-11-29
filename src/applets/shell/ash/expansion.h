@@ -11,6 +11,8 @@ struct bx_text_buffer;
 
 enum ash_expansion_context {
     ASH_EXPANSION_WORD = 0,
+    /* Scalar prompt; optional substitutions follow the privilege policy. */
+    ASH_EXPANSION_PROMPT,
     ASH_EXPANSION_PATTERN,
     ASH_EXPANSION_REGEX,
     /* Full assignment word, with tilde positions after '=' and unquoted ':'. */

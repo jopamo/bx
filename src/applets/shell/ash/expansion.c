@@ -1042,12 +1042,19 @@ static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer
     return true;
 }
 
-static bool ash_expand_buffers(struct ash_shell* shell, const struct ash_word* word, struct bx_text_buffer* value, struct bx_text_buffer* pattern, bool assignment, bool regex, int* substitution_status) {
+static bool ash_expand_buffers(struct ash_shell* shell,
+                               const struct ash_word* word,
+                               struct bx_text_buffer* value,
+                               struct bx_text_buffer* pattern,
+                               enum ash_expansion_context context,
+                               int* substitution_status) {
     if (!ash_expansion_refresh_state(shell)) {
         return false;
     }
+    bool regex = context == ASH_EXPANSION_REGEX;
+    bool literal_substitutions = context == ASH_EXPANSION_PROMPT && !ash_shell_policy_allows_prompt_substitutions(&shell->policy);
     struct ash_operand_frames frames;
-    ash_operand_frames_init(&frames, word, assignment);
+    ash_operand_frames_init(&frames, word, context == ASH_EXPANSION_ASSIGNMENT);
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
         const struct ash_word* active_word = ash_operand_frame_word(frame);
@@ -1097,7 +1104,8 @@ static bool ash_expand_buffers(struct ash_shell* shell, const struct ash_word* w
             adjusted.length -= frame->tilde_length;
             part = &adjusted;
         }
-        if (part->kind == ASH_WORD_ARITHMETIC) {
+        bool literal_part = literal_substitutions && (part->kind == ASH_WORD_COMMAND_SUBSTITUTION || part->kind == ASH_WORD_BACKQUOTE || part->kind == ASH_WORD_ARITHMETIC);
+        if (!literal_part && part->kind == ASH_WORD_ARITHMETIC) {
             if (!ash_operand_frames_push_arithmetic(shell, &frames, part)) {
                 goto fail;
             }
@@ -1121,7 +1129,7 @@ static bool ash_expand_buffers(struct ash_shell* shell, const struct ash_word* w
         }
         struct bx_text_buffer component;
         bx_text_buffer_init(&component);
-        if (!ash_expand_part(shell, part, &component, substitution_status)) {
+        if (!(literal_part ? ash_expansion_append_span(shell, &component, part->text, part->length) : ash_expand_part(shell, part, &component, substitution_status))) {
             bx_text_buffer_destroy(&component);
             goto fail;
         }
@@ -1254,8 +1262,7 @@ bool ash_expand(struct ash_shell* shell, const struct ash_word* word, enum ash_e
     struct bx_text_buffer output;
     bx_text_buffer_init(&output);
     bool pattern = context == ASH_EXPANSION_PATTERN || context == ASH_EXPANSION_REGEX;
-    if (!ash_expand_buffers(shell, word, pattern ? NULL : &output, pattern ? &output : NULL,
-                            context == ASH_EXPANSION_ASSIGNMENT, context == ASH_EXPANSION_REGEX, substitution_status)) {
+    if (!ash_expand_buffers(shell, word, pattern ? NULL : &output, pattern ? &output : NULL, context, substitution_status)) {
         bx_text_buffer_destroy(&output);
         return false;
     }
@@ -1341,7 +1348,7 @@ bool ash_expand_here_document(struct ash_shell* shell,
         }
     }
     else {
-        expanded = ash_expand_buffers(shell, &word, output, NULL, false, false, substitution_status);
+        expanded = ash_expand_buffers(shell, &word, output, NULL, ASH_EXPANSION_WORD, substitution_status);
     }
     ash_word_destroy(&word);
     if (!expanded) {
@@ -1645,7 +1652,7 @@ enum ash_redirection_expansion_result ash_expand_redirection(
     struct bx_text_buffer pattern_buffer;
     bx_text_buffer_init(&value_buffer);
     bx_text_buffer_init(&pattern_buffer);
-    if (!ash_expand_buffers(shell, word, &value_buffer, needs_pattern ? &pattern_buffer : NULL, false, false, substitution_status)) {
+    if (!ash_expand_buffers(shell, word, &value_buffer, needs_pattern ? &pattern_buffer : NULL, ASH_EXPANSION_WORD, substitution_status)) {
         bx_text_buffer_destroy(&value_buffer);
         bx_text_buffer_destroy(&pattern_buffer);
         return ASH_REDIRECTION_EXPANSION_ERROR;
