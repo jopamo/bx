@@ -383,17 +383,23 @@ static char* ash_physical_directory_dup(const char* path) {
     return bx_text_buffer_take(&doubled);
 }
 
-static void ash_trace_words(const struct ash_shell* shell, char* const* words, size_t count) {
+static bool ash_trace_words(struct ash_shell* shell, char* const* words, size_t count) {
     if (!(shell->options & ASH_SHELL_OPTION_XTRACE) || !count)
-        return;
+        return true;
     const char* prefix = ash_var_get(shell, "PS4");
-    fputs(prefix ? prefix : "+ ", stderr);
+    char* expanded = NULL;
+    if (prefix != NULL && !ash_expand_prompt(shell, "PS4", prefix, ASH_EXPANSION_TRACE, &expanded)) {
+        return false;
+    }
+    fputs(expanded != NULL ? expanded : prefix != NULL ? prefix : "+ ", stderr);
+    free(expanded);
     for (size_t i = 0; i < count; i++) {
         if (i)
             fputc(' ', stderr);
         fputs(words[i], stderr);
     }
     fputc('\n', stderr);
+    return true;
 }
 
 static int ash_apply_command_assignments_shell(struct ash_shell* shell, const struct ash_command* command, bool force_export, int* substitution_status) {
@@ -410,8 +416,7 @@ static int ash_apply_command_assignments_shell(struct ash_shell* shell, const st
             return 1;
         }
 
-        ash_trace_words(shell, &text, 1);
-        bool assigned = ash_var_set_with_export(shell, text, name_len, value, force_export);
+        bool assigned = ash_trace_words(shell, &text, 1) && ash_var_set_with_export(shell, text, name_len, value, force_export);
         free(text);
         if (!assigned) {
             return 1;
@@ -451,7 +456,11 @@ static bool ash_expand_command_assignments(struct ash_shell* shell, const struct
             ash_assignment_values_destroy(values, count);
             return false;
         }
-        ash_trace_words(shell, &text, 1);
+        if (!ash_trace_words(shell, &text, 1)) {
+            free(text);
+            ash_assignment_values_destroy(values, count);
+            return false;
+        }
         values[count] = text;
     }
     *values_out = values;
@@ -480,9 +489,8 @@ static bool ash_apply_command_assignments_temporary(struct ash_shell* shell, con
         }
         size_t name_length = 0u;
         const char* value = NULL;
-        if (sequential)
-            ash_trace_words(shell, &text, 1);
-        bool assigned = ash_parse_assignment(text, &name_length, &value) && ash_var_set_temporary(shell, text, name_length, value, true);
+        bool assigned = (!sequential || ash_trace_words(shell, &text, 1)) && ash_parse_assignment(text, &name_length, &value) &&
+                        ash_var_set_temporary(shell, text, name_length, value, true);
         if (sequential) {
             free(text);
         }
@@ -2430,8 +2438,7 @@ static int ash_execute_ast_simple(
     if (build != ASH_COMMAND_BUILD_OK) {
         return ash_command_build_status(build);
     }
-    ash_trace_words(shell, command.words, command.word_count);
-    int status = ash_execute_command(shell, &command);
+    int status = ash_trace_words(shell, command.words, command.word_count) ? ash_execute_command(shell, &command) : 1;
     ash_command_destroy(&command);
     return status;
 }
@@ -3238,7 +3245,7 @@ static void ash_print_help(FILE* stream, const char* progname) {
         fprintf(stream, "  --norc       do not read ~/.bashrc\n");
     }
     if (strcmp(progname, "bash") != 0)
-        fprintf(stream, "  -x           trace expanded simple commands to stderr (literal PS4 prefix)\n");
+        fprintf(stream, "  -x           trace expanded simple commands to stderr (PS4 prefix)\n");
     const char* onecmd = strcmp(progname, "bash") == 0 ? "onecmd, " : "";
     fprintf(stream, "  -o option-name\n");
     fprintf(stream, "               set allexport, errexit, hashall, noclobber, noexec, noglob, nounset, %sphysical, pipefail, or %s\n", onecmd, strcmp(progname, "bash") == 0 ? "verbose" : "verbose/xtrace");

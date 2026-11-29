@@ -13,7 +13,6 @@
 #include "applets/shell/ash/input.h"
 #include "applets/shell/ash/input_execution.h"
 #include "applets/shell/ash/lexer.h"
-#include "applets/shell/ash/locale_state.h"
 #include "applets/shell/ash/parser.h"
 #include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/traps.h"
@@ -189,26 +188,10 @@ static bool ash_input_print_prompt(struct ash_shell* shell, bool continuation) {
         prompt = continuation ? "> " : ash_input_default_prompt();
     }
     char* expanded = NULL;
-    if (strpbrk(prompt, "$`\\") != NULL) {
-        struct ash_lexer lexer;
-        ash_lexer_init(&lexer, name, prompt, strlen(prompt));
-        lexer.options.lexical_locale = ash_locale_lexical(shell);
-        struct ash_word word;
-        enum ash_lexer_result result = ash_lexer_scan_expansion_string(&lexer, &word, ASH_QUOTE_NONE);
-        bool valid = result == ASH_LEXER_TOKEN && ash_expand(shell, &word, ASH_EXPANSION_PROMPT, &expanded, NULL);
-        if (result != ASH_LEXER_TOKEN) {
-            if (lexer.error != NULL && strcmp(lexer.error, "out of memory") == 0) {
-                ash_diag_oom(shell);
-            }
-            else {
-                ash_diag(shell, "%s: %s", name, lexer.error != NULL ? lexer.error : "invalid expansion");
-            }
-        }
-        ash_word_destroy(&word);
-        if (!valid) {
-            free(expanded);
-            return false;
-        }
+    if (!ash_expand_prompt(shell, name, prompt, ASH_EXPANSION_PROMPT, &expanded)) {
+        return false;
+    }
+    if (expanded != NULL) {
         prompt = expanded;
     }
     fputs(prompt, stderr);

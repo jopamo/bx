@@ -14,6 +14,8 @@ enum ash_expansion_context {
     ASH_EXPANSION_WORD = 0,
     /* Scalar prompt; optional substitutions follow the privilege policy. */
     ASH_EXPANSION_PROMPT,
+    /* Trace prefixes expand parameters but never execute substitutions. */
+    ASH_EXPANSION_TRACE,
     ASH_EXPANSION_PATTERN,
     ASH_EXPANSION_REGEX,
     /* Full assignment word, with tilde positions after '=' and unquoted ':'. */
@@ -65,6 +67,8 @@ bool ash_expand(
     char** output,
     int* substitution_status
 );
+/* On success, NULL output means the caller can print the literal input. */
+bool ash_expand_prompt(struct ash_shell* shell, const char* name, const char* prompt, enum ash_expansion_context context, char** output);
 bool ash_expand_word(
     struct ash_shell* shell,
     const struct ash_word* word,

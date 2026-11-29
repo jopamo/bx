@@ -1054,7 +1054,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
     }
     bool regex = context == ASH_EXPANSION_REGEX;
     bool pattern_escape = false;
-    bool literal_substitutions = context == ASH_EXPANSION_PROMPT && !ash_shell_policy_allows_prompt_substitutions(&shell->policy);
+    bool literal_substitutions = context == ASH_EXPANSION_TRACE || (context == ASH_EXPANSION_PROMPT && !ash_shell_policy_allows_prompt_substitutions(&shell->policy));
     struct ash_operand_frames frames;
     ash_operand_frames_init(&frames, word, context == ASH_EXPANSION_ASSIGNMENT);
     while (frames.count != 0u) {
@@ -1281,6 +1281,35 @@ bool ash_expand(struct ash_shell* shell, const struct ash_word* word, enum ash_e
         return ash_expansion_oom(shell);
     }
     return true;
+}
+
+bool ash_expand_prompt(struct ash_shell* shell, const char* name, const char* prompt, enum ash_expansion_context context, char** output) {
+    *output = NULL;
+    /* Preserve literal tracing under restricted startup policy: even a
+     * parameter operator in an imported prefix can assign shell state. */
+    bool trace = context == ASH_EXPANSION_TRACE;
+    if ((trace && !ash_shell_policy_allows_prompt_substitutions(&shell->policy)) || strpbrk(prompt, "$`\\") == NULL) {
+        return true;
+    }
+    struct ash_lexer lexer;
+    ash_lexer_init(&lexer, name, prompt, strlen(prompt));
+    lexer.options.lexical_locale = ash_locale_lexical(shell);
+    struct ash_word word;
+    enum ash_lexer_result result = ash_lexer_scan_expansion_string(&lexer, &word, trace ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE);
+    bool valid = result == ASH_LEXER_TOKEN && ash_expand(shell, &word, context, output, NULL);
+    if (result != ASH_LEXER_TOKEN) {
+        if (lexer.error != NULL && strcmp(lexer.error, "out of memory") == 0) {
+            ash_diag_oom(shell);
+        }
+        else {
+            ash_diag(shell, "%s: %s", name, lexer.error != NULL ? lexer.error : "invalid expansion");
+        }
+        if (trace) {
+            (void)ash_expansion_infrastructure_failure(shell);
+        }
+    }
+    ash_word_destroy(&word);
+    return valid;
 }
 
 bool ash_expand_case_pattern(struct ash_shell* shell, const struct ash_word* word, const char* value, bool* matched) {
