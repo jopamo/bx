@@ -2381,13 +2381,20 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             adjusted.length -= frame->tilde_length;
             part = &adjusted;
         }
+        bool quoted = ash_word_part_is_quoted(part);
+        /* A later unquoted dollar expansion carries an empty quoted list
+         * out of this selected word. A literal or backquote does not. */
+        bool dollar = part->kind == ASH_WORD_PARAMETER || part->kind == ASH_WORD_COMMAND_SUBSTITUTION || part->kind == ASH_WORD_ARITHMETIC;
+        if (frame->operand && frame->quoted_at && !quoted && dollar && ash_shell_policy_is_bash(&shell->policy)) {
+            frame->split_at = true;
+            positional_word = true;
+        }
         if (part->kind == ASH_WORD_ARITHMETIC) {
             if (!ash_operand_frames_push_arithmetic(shell, &frames, part)) {
                 goto fail;
             }
             continue;
         }
-        bool quoted = ash_word_part_is_quoted(part);
         struct ash_parameter_selection selection;
         if (!ash_select_parameter_operand(shell, part, &selection)) {
             goto fail;
