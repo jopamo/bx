@@ -562,15 +562,7 @@ static char* ash_parser_word_name(struct ash_parser* parser, const struct ash_wo
     return name;
 }
 
-static struct ash_ast* ash_parse_simple(
-    struct ash_parser* parser,
-    const struct ash_parse_stop* stop
-) {
-    (void)stop;
-    struct ash_token* first = ash_parser_peek(parser);
-    if (first == NULL) {
-        return NULL;
-    }
+static struct ash_ast* ash_parse_simple(struct ash_parser* parser, const struct ash_parse_stop* stop, const struct ash_token* first) {
     struct ash_ast* node = ash_ast_create(ASH_AST_SIMPLE, first->location);
     if (node == NULL) {
         ash_parser_fail(parser, ASH_PARSER_ERROR, first->location, "out of memory");
@@ -640,6 +632,8 @@ static struct ash_ast* ash_parse_simple(
             return NULL;
         }
         ash_token_destroy(&word_token);
+        if (node->value.simple.count == 1u && parser->alias_frame_count == 0u && parser->lexer.line > node->location.line)
+            node->value.simple.first_word_end = ash_lexer_current_location(&parser->lexer);
 
         token = ash_parser_peek(parser);
         if (node->value.simple.count == 1u && !assignment &&
@@ -1400,7 +1394,7 @@ static struct ash_ast* ash_parse_command(
             return ash_parse_case_after_keyword(parser, location);
         }
         case ASH_RESERVED_NONE:
-            return ash_parse_simple(parser, stop);
+            return ash_parse_simple(parser, stop, token);
         case ASH_RESERVED_BANG:
         case ASH_RESERVED_RBRACE:
         case ASH_RESERVED_DO:

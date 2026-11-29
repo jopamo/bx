@@ -249,6 +249,9 @@ struct ash_ast {
             struct ash_simple_item* items;
             size_t count;
             size_t capacity;
+            /* Bash execution site when the first element is a multiline physical word.
+             * Borrows the same source identity as the lexical start. */
+            struct ash_source_location first_word_end;
         } simple;
         struct {
             struct ash_list_entry* entries;
