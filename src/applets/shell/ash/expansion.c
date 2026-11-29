@@ -606,6 +606,37 @@ static bool ash_tilde_prefix_expand(struct ash_shell* shell, const struct ash_wo
     return true;
 }
 
+static bool ash_scan_operand_span(struct ash_shell* shell, const struct ash_word_part* part, size_t position, size_t end, enum ash_operand_quote_mode mode, struct ash_word* word) {
+    const char* source = part->raw_source != NULL ? part->raw_source : part->text;
+    size_t length = part->raw_source != NULL ? part->raw_length : part->length;
+    struct ash_source_location origin = part->location;
+    if (ash_source_location_is_none(&origin)) {
+        origin = (struct ash_source_location){.source = "<parameter>", .line = 1u, .column = 1u};
+    }
+    if (!ash_source_location_valid(&origin) || length > SIZE_MAX - origin.offset) {
+        ash_diag_expansion(shell, "parameter operand source position overflow");
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
+    }
+    struct ash_lexer lexer;
+    ash_lexer_init_at(&lexer, origin, source, position);
+    lexer.options = ash_shell_expansion_lexer_options(shell);
+    lexer.here_document_source = part->here_document_source;
+    lexer.here_document_strip_tabs = part->here_document_strip_tabs;
+    if (!ash_lexer_discard_remaining(&lexer)) {
+        ash_diag_expansion(shell, "parameter operand source position overflow");
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
+    }
+    lexer.length = end;
+    if (ash_lexer_scan_parameter_operand(&lexer, word, mode, &part->operand_quotes) != ASH_LEXER_TOKEN) {
+        if (lexer.error != NULL && strcmp(lexer.error, "out of memory") == 0) {
+            return ash_expansion_oom(shell);
+        }
+        ash_diag_parse(shell, lexer.error_location, "%s", lexer.error != NULL ? lexer.error : "invalid parameter operand");
+        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
+    }
+    return true;
+}
+
 /* Locate the slash (or word end) before looking up the home. A quote in the
  * first component inhibits expansion even if it follows a substitution. */
 static bool ash_bash_colon_component(const struct ash_word* word, bool mixed, size_t* end, size_t* offset) {
@@ -616,14 +647,24 @@ static bool ash_bash_colon_component(const struct ash_word* word, bool mixed, si
         const struct ash_word_part* part = &word->parts[i];
         if (ash_word_part_is_quoted(part) || (i != 0u && !mixed))
             return false;
-        if (part->kind != ASH_WORD_TEXT) {
-            /* Only consume complete, unquoted substitution spellings. Do not
-             * cross a separator inside a token or consume an AST placeholder. */
-            if (part->kind == ASH_WORD_PROCESS_SUBSTITUTION || part->kind == ASH_WORD_UNCLOSED_PARAMETER || part->raw_source != NULL || strpbrk(part->text, "'\"\\/") != NULL)
-                return false;
-            continue;
-        }
         const char* slash = memchr(part->text, '/', part->length);
+        if (part->kind != ASH_WORD_TEXT) {
+            if (part->kind == ASH_WORD_PROCESS_SUBSTITUTION || part->kind == ASH_WORD_UNCLOSED_PARAMETER || part->raw_source != NULL)
+                return false;
+            const char* quote = strpbrk(part->text, "'\"\\");
+            if (quote != NULL && (slash == NULL || quote < slash))
+                return false;
+            if (slash != NULL) {
+                /* A command's printed spelling need not be its source, and a
+                 * closing backquote would become an unmatched opener. */
+                if (part->kind != ASH_WORD_PARAMETER && part->kind != ASH_WORD_ARITHMETIC)
+                    return false;
+                const char* command = strstr(part->text + 1u, "$(");
+                const char* backquote = strchr(part->text, '`');
+                if ((command != NULL && command < slash) || (backquote != NULL && backquote < slash) || strstr(part->text, "<(") != NULL || strstr(part->text, ">(") != NULL)
+                    return false;
+            }
+        }
         if (slash != NULL) {
             *end = i;
             *offset = (size_t)(slash - part->text);
@@ -869,6 +910,8 @@ struct ash_operand_frame {
     struct ash_word owned;
     size_t index;
     size_t tilde_length;
+    struct ash_word tilde_suffix; /* Re-lexed tail of one partially consumed substitution. */
+    size_t suffix_index;
     bool entered;
     bool colon_tildes;
     bool value_started;
@@ -979,6 +1022,7 @@ static void ash_operand_frames_init(struct ash_operand_frames* frames, const str
 
 static void ash_operand_frames_pop(struct ash_operand_frames* frames) {
     struct ash_operand_frame* frame = &frames->values[--frames->count];
+    ash_word_destroy(&frame->tilde_suffix);
     ash_word_destroy(&frame->owned);
     ash_expansion_components_destroy(&frame->message);
     bx_text_buffer_destroy(&frame->capture);
@@ -1218,8 +1262,8 @@ static const struct ash_word* ash_operand_frame_word(const struct ash_operand_fr
     return frame->borrowed != NULL ? frame->borrowed : &frame->owned;
 }
 
-static bool ash_operand_leading_tilde(struct ash_shell* shell, const struct ash_operand_frames* frames, const struct ash_word* word, bool ordinary, struct ash_tilde_prefix* prefix) {
-    const struct ash_operand_frame* frame = &frames->values[frames->count - 1u];
+static bool ash_operand_leading_tilde(struct ash_shell* shell, struct ash_operand_frames* frames, const struct ash_word* word, bool ordinary, struct ash_tilde_prefix* prefix) {
+    struct ash_operand_frame* frame = &frames->values[frames->count - 1u];
     if (frame->colon_tildes || word->count == 0u)
         return true;
     /* In ${v:=word}, ':' can end a leading Bash tilde prefix, but does not
@@ -1231,11 +1275,27 @@ static bool ash_operand_leading_tilde(struct ash_shell* shell, const struct ash_
         enum ash_operand_word_context destination = frames->values[frame->capture_index].word_context;
         mixed = destination == ASH_WORD_MESSAGE || destination == ASH_WORD_PATTERN;
     }
-    return ash_leading_tilde(shell, word, mixed, prefix);
+    if (!ash_leading_tilde(shell, word, mixed, prefix))
+        return false;
+    if (prefix->length != 0u && word->parts[prefix->next_part].kind != ASH_WORD_TEXT) {
+        const struct ash_word_part* part = &word->parts[prefix->next_part];
+        if (!ash_scan_operand_span(shell, part, prefix->length, part->length, ASH_OPERAND_UNQUOTED, &frame->tilde_suffix)) {
+            free(prefix->owned);
+            return false;
+        }
+        prefix->length = 0u;
+    }
+    return true;
 }
 
-/* Consume the leading tilde cursor once; only a text suffix may be partial. */
+/* Resume the original word once the parts from the slash onward are spent. */
 static const struct ash_word_part* ash_operand_next_part(struct ash_operand_frame* frame, const struct ash_word* word, struct ash_word_part* suffix) {
+    if (frame->suffix_index < frame->tilde_suffix.count) {
+        const struct ash_word_part* part = &frame->tilde_suffix.parts[frame->suffix_index++];
+        if (frame->suffix_index == frame->tilde_suffix.count)
+            frame->index++;
+        return part;
+    }
     const struct ash_word_part* part = &word->parts[frame->index++];
     if (frame->tilde_length == 0u)
         return part;
@@ -1664,25 +1724,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
             logical++;
         }
     }
-    struct ash_source_location origin = part->location;
-    if (ash_source_location_is_none(&origin)) {
-        origin = (struct ash_source_location){.source = "<parameter>", .line = 1u, .column = 1u};
-    }
-    if (!ash_source_location_valid(&origin) || length > SIZE_MAX - origin.offset) {
-        ash_diag_expansion(shell, "parameter operand source position overflow");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
-    }
-    struct ash_lexer lexer;
-    ash_lexer_init_at(&lexer, origin, source, position);
-    lexer.options = ash_shell_expansion_lexer_options(shell);
-    lexer.here_document_source = part->here_document_source;
-    lexer.here_document_strip_tabs = part->here_document_strip_tabs;
-    if (!ash_lexer_discard_remaining(&lexer)) {
-        ash_diag_expansion(shell, "parameter operand source position overflow");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
-    }
-    lexer.length = length - delimiter_length;
-    bool bash_words = (lexer.options.flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u;
+    bool bash_words = (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u;
     bool diagnostic = bash_words && action == ASH_OPERAND_ERROR;
     bool double_quoted = ash_word_part_is_quoted(part) && action != ASH_OPERAND_REMOVE_PREFIX && action != ASH_OPERAND_REMOVE_SUFFIX && !diagnostic;
     enum ash_operand_quote_mode mode = ASH_OPERAND_UNQUOTED;
@@ -1695,14 +1737,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     else if (double_quoted) {
         mode = part->backquote_escape_double_quote ? ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES : ASH_OPERAND_DOUBLE_QUOTED;
     }
-    if (ash_lexer_scan_parameter_operand(&lexer, word, mode, &part->operand_quotes) != ASH_LEXER_TOKEN) {
-        if (lexer.error != NULL && strcmp(lexer.error, "out of memory") == 0) {
-            return ash_expansion_oom(shell);
-        }
-        ash_diag_parse(shell, lexer.error_location, "%s", lexer.error != NULL ? lexer.error : "invalid parameter operand");
-        return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
-    }
-    return true;
+    return ash_scan_operand_span(shell, part, position, length - delimiter_length, mode, word);
 }
 
 static bool ash_parameter_remove_match(struct ash_shell* shell, struct ash_operand_frame* frame, struct ash_operand_completion* completion) {
