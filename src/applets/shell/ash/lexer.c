@@ -1945,36 +1945,71 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
     if (ch != '\0' && strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
         enum ash_quote_kind operand_quote = ch == '#' || ch == '%' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
         ash_lexer_advance_count(lexer, prefix_end - lexer->offset);
+        /* The enclosing word removes quotes before the exposed reference is
+         * matched. Its quote state is independent of delimiters in that
+         * reference; neither should quote the eventual scalar expansion. */
+        enum ash_quote_kind delimiter_quote = ASH_QUOTE_NONE;
+        size_t raw_end = 0u;
         for (;;) {
             ash_lexer_skip_line_continuations(lexer);
             ch = ash_lexer_peek(lexer, 0u);
-            enum ash_matched_frame_kind nested;
-            if (ch == '$' && ash_lexer_dollar_frame(lexer, false, &nested)) {
-                enum ash_lexer_result result = ash_lexer_scan_matched(lexer, NULL, operand_quote, nested);
-                if (result != ASH_LEXER_TOKEN)
-                    return result;
+            if (ch == '\0')
+                break;
+            bool raw = lexer->offset < raw_end;
+            enum ash_matched_frame_kind nested = ASH_MATCH_BACKQUOTE;
+            if ((ch == '$' && ash_lexer_dollar_frame(lexer, false, &nested)) || (ch == '`' && operand_quote == ASH_QUOTE_DOUBLE)) {
+                if (delimiter_quote != ASH_QUOTE_SINGLE) {
+                    enum ash_lexer_result result = ash_lexer_scan_matched(lexer, NULL, operand_quote, nested);
+                    if (result != ASH_LEXER_TOKEN)
+                        return result;
+                    continue;
+                }
+                /* Physical substitutions survive enclosing quote removal
+                 * intact, even if a generated quote spans their opener. */
+                if (!raw) {
+                    struct ash_lexer span = *lexer;
+                    enum ash_lexer_result result = ash_lexer_scan_matched(&span, NULL, operand_quote, nested);
+                    if (result != ASH_LEXER_TOKEN || span.position_overflow) {
+                        *lexer = span;
+                        return result;
+                    }
+                    raw_end = span.offset;
+                }
+            }
+            else if (ch == '\'' && operand_quote == ASH_QUOTE_DOUBLE) {
+                if (delimiter_quote != ASH_QUOTE_DOUBLE)
+                    delimiter_quote = delimiter_quote == ASH_QUOTE_NONE ? ASH_QUOTE_SINGLE : ASH_QUOTE_NONE;
             }
             else if (ch == '"') {
-                quoted = !quoted;
-                (void)ash_lexer_advance(lexer);
+                if (!raw)
+                    quoted = !quoted;
+                else if (delimiter_quote != ASH_QUOTE_SINGLE)
+                    delimiter_quote = delimiter_quote == ASH_QUOTE_NONE ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE;
             }
             else if (ch == '\\') {
                 char next = ash_lexer_peek(lexer, 1u);
-                if (next == '}' && quoted) {
+                if (!raw && next == '}' && quoted && delimiter_quote == ASH_QUOTE_NONE) {
                     /* Removing this escape exposes the closing delimiter. */
                     (void)ash_lexer_advance(lexer);
                     escaped_brace = true;
                     continue;
                 }
-                if (next == '\0' || next == '\'')
+                if (next == '\0' || (next == '\'' && operand_quote == ASH_QUOTE_NONE))
                     break;
-                ash_lexer_advance_count(lexer, operand_quote == ASH_QUOTE_NONE || ash_quoted_operand_escapes(quoted, next) ? 2u : 1u);
+                if (next == '\'') {
+                    if (delimiter_quote == ASH_QUOTE_SINGLE)
+                        delimiter_quote = ASH_QUOTE_NONE;
+                    else if (!raw && quoted && delimiter_quote == ASH_QUOTE_NONE)
+                        delimiter_quote = ASH_QUOTE_SINGLE;
+                    (void)ash_lexer_advance(lexer);
+                }
+                else if (raw ? delimiter_quote != ASH_QUOTE_SINGLE : operand_quote == ASH_QUOTE_NONE || ash_quoted_operand_escapes(quoted, next))
+                    (void)ash_lexer_advance(lexer);
             }
-            else if (ch == '\0' || strchr("}'`({", ch) != NULL) {
+            else if (delimiter_quote == ASH_QUOTE_NONE && strchr("}'`({", ch) != NULL) {
                 break;
             }
-            else
-                (void)ash_lexer_advance(lexer);
+            (void)ash_lexer_advance(lexer);
         }
         position = lexer->offset;
     }
