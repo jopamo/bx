@@ -162,6 +162,8 @@ enum ash_operand_quote_mode {
     ASH_OPERAND_DOUBLE_QUOTED,
     ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES,
     ASH_OPERAND_BASH_DOUBLE_QUOTED,
+    /* Outer quote removal exposes an unquoted pattern. */
+    ASH_OPERAND_BASH_DOCUMENT_PATTERN,
 };
 /*
  * Scan a bounded parameter-operator operand, preserving internal quotes.

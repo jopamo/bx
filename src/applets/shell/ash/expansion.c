@@ -1350,6 +1350,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
         return ash_expansion_bad_substitution(shell, part->text);
     }
     size_t position = 0u;
+    bool joined_header = false;
     for (size_t logical = 0u; logical < operand_position;) {
         if (position >= length - 1u) {
             return ash_expansion_bad_substitution(shell, part->text);
@@ -1360,6 +1361,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
         else if (source[position] == '"' || source[position] == '\\') {
             /* The parsed reference and operator contain no quoting bytes.
              * A document operand may have joined them across inner quotes. */
+            joined_header = true;
             position++;
         }
         else {
@@ -1386,13 +1388,11 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     }
     lexer.length = length - 1u;
     enum ash_operand_quote_mode mode = ASH_OPERAND_UNQUOTED;
-    if (double_quoted) {
-        if (ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
-            mode = ASH_OPERAND_BASH_DOUBLE_QUOTED;
-        }
-        else {
-            mode = part->backquote_escape_double_quote ? ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES : ASH_OPERAND_DOUBLE_QUOTED;
-        }
+    if ((double_quoted || joined_header) && ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
+        mode = double_quoted ? ASH_OPERAND_BASH_DOUBLE_QUOTED : ASH_OPERAND_BASH_DOCUMENT_PATTERN;
+    }
+    else if (double_quoted) {
+        mode = part->backquote_escape_double_quote ? ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES : ASH_OPERAND_DOUBLE_QUOTED;
     }
     if (ash_lexer_scan_parameter_operand(&lexer, word, mode, &part->operand_quotes) != ASH_LEXER_TOKEN) {
         if (lexer.error != NULL && strcmp(lexer.error, "out of memory") == 0) {

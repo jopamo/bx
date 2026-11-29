@@ -1944,7 +1944,7 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
                 if (result != ASH_LEXER_TOKEN)
                     return result;
             }
-            else if (ch == '"' && operand_quote == ASH_QUOTE_DOUBLE) {
+            else if (ch == '"') {
                 quoted = !quoted;
                 (void)ash_lexer_advance(lexer);
             }
@@ -2412,9 +2412,10 @@ static enum ash_lexer_result ash_lexer_scan_backslash(
 }
 
 static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode, const struct ash_operand_quotes* quotes) {
-    bool double_quoted = mode != ASH_OPERAND_UNQUOTED;
+    bool document_pattern = mode == ASH_OPERAND_BASH_DOCUMENT_PATTERN;
+    bool double_quoted = mode != ASH_OPERAND_UNQUOTED && !document_pattern;
     bool backquote_escape_double_quote = mode == ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES;
-    bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED;
+    bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED || document_pattern;
     bool inner_quote = bash_quotes && quotes != NULL && quotes->start;
     while (!ash_lexer_at_end(lexer)) {
         ash_lexer_skip_line_continuations(lexer);
@@ -2423,7 +2424,7 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
         }
         char ch = ash_lexer_peek(lexer, 0u);
         enum ash_lexer_result result;
-        if (double_quoted && ch == '"') {
+        if ((double_quoted || document_pattern) && ch == '"') {
             if (!bash_quotes) {
                 return ash_lexer_fail(lexer, ASH_LEXER_ERROR, ash_lexer_current_location(lexer), "unescaped double quote in quoted parameter operand");
             }
@@ -2443,7 +2444,7 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
         else if (ch == '$' && !double_quoted && ash_lexer_starts_with(lexer, "$'")) {
             result = ash_lexer_scan_dollar_single_quote(lexer, word);
         }
-        else if (ch == '$' && !double_quoted && ash_lexer_starts_with(lexer, "$\"")) {
+        else if (ch == '$' && !double_quoted && !document_pattern && ash_lexer_starts_with(lexer, "$\"")) {
             result = ash_lexer_scan_double_quote(lexer, word, ASH_QUOTE_LOCALE, true, false);
         }
         else if (ch == '$') {
