@@ -149,16 +149,9 @@ static int ash_pattern_sequence_take_term(
     return 0;
 }
 
-static int ash_pattern_append_literal(
-    struct ash_pattern_sequence* sequence,
-    size_t source_offset,
-    const char* text,
-    size_t length
-) {
+static int ash_pattern_append_literal(struct ash_pattern_sequence* sequence, size_t source_offset, char character, size_t* capacity) {
     struct ash_pattern_term* literal = NULL;
-    if (sequence->count != 0u &&
-        sequence->terms[sequence->count - 1u].kind ==
-            ASH_PATTERN_LITERAL) {
+    if (sequence->count != 0u && sequence->terms[sequence->count - 1u].kind == ASH_PATTERN_LITERAL) {
         literal = &sequence->terms[sequence->count - 1u];
     }
     if (literal == NULL) {
@@ -170,30 +163,21 @@ static int ash_pattern_append_literal(
             return -1;
         }
         literal = &sequence->terms[sequence->count - 1u];
+        *capacity = 0u;
     }
 
-    if (length > SIZE_MAX - literal->value.span.length - 1u) {
+    struct ash_pattern_span* span = &literal->value.span;
+    if (span->length > SIZE_MAX - 2u) {
         errno = ENOMEM;
         return -1;
     }
-    size_t new_length = literal->value.span.length + length;
-    char* replacement = realloc(
-        literal->value.span.text,
-        new_length + 1u
-    );
-    if (replacement == NULL) {
+    void* bytes = span->text;
+    if (ash_pattern_grow(&bytes, capacity, span->length + 2u, 1u) != 0) {
         return -1;
     }
-    if (length != 0u) {
-        memcpy(
-            replacement + literal->value.span.length,
-            text,
-            length
-        );
-    }
-    replacement[new_length] = '\0';
-    literal->value.span.text = replacement;
-    literal->value.span.length = new_length;
+    span->text = bytes;
+    span->text[span->length++] = character;
+    span->text[span->length] = '\0';
     return 0;
 }
 
@@ -336,6 +320,8 @@ static int ash_pattern_compile_sequence(
     bool extglob_alternative,
     size_t nesting
 ) {
+    /* Only the last literal in this sequence can grow. */
+    size_t literal_capacity = 0u;
     while (compiler->position < compiler->length) {
         char character = compiler->input[compiler->position];
         if (extglob_alternative &&
@@ -367,12 +353,7 @@ static int ash_pattern_compile_sequence(
             if (compiler->position < compiler->length) {
                 character = compiler->input[compiler->position++];
             }
-            if (ash_pattern_append_literal(
-                    sequence,
-                    source_offset,
-                    &character,
-                    1u
-                ) != 0) {
+            if (ash_pattern_append_literal(sequence, source_offset, character, &literal_capacity) != 0) {
                 return -1;
             }
             continue;
@@ -456,12 +437,7 @@ static int ash_pattern_compile_sequence(
             }
             continue;
         }
-        if (ash_pattern_append_literal(
-                sequence,
-                source_offset,
-                &character,
-                1u
-            ) != 0) {
+        if (ash_pattern_append_literal(sequence, source_offset, character, &literal_capacity) != 0) {
             return -1;
         }
     }
