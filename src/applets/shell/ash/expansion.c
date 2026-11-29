@@ -1295,7 +1295,7 @@ bool ash_expand_prompt(struct ash_shell* shell, const char* name, const char* pr
     ash_lexer_init(&lexer, name, prompt, strlen(prompt));
     lexer.options.lexical_locale = ash_locale_lexical(shell);
     struct ash_word word;
-    enum ash_lexer_result result = ash_lexer_scan_expansion_string(&lexer, &word, trace ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE);
+    enum ash_lexer_result result = ash_lexer_scan_expansion_string(&lexer, &word, ASH_QUOTE_NONE);
     bool valid = result == ASH_LEXER_TOKEN && ash_expand(shell, &word, context, output, NULL);
     if (result != ASH_LEXER_TOKEN) {
         if (lexer.error != NULL && strcmp(lexer.error, "out of memory") == 0) {
