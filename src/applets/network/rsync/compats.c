@@ -1,4 +1,5 @@
 #include "config.h"
+#include "lib/fd_ops.h"
 #if !HAVE_ERR
 /*
  * Copyright (c) 1993
@@ -477,72 +478,6 @@ b64_pton(char const *src, u_char *target, size_t targsize)
 	return (tarindex);
 }
 #endif /* !HAVE_B64_NTOP */
-#if !HAVE_DAEMON
-/*	$OpenBSD: daemon.c,v 1.8 2021/10/24 21:24:20 deraadt Exp $ */
-/*-
- * Copyright (c) 1990, 1993
- *	The Regents of the University of California.  All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions
- * are met:
- * 1. Redistributions of source code must retain the above copyright
- *    notice, this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
- * 3. Neither the name of the University nor the names of its contributors
- *    may be used to endorse or promote products derived from this software
- *    without specific prior written permission.
- *
- * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
- * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
- * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
- * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
- * SUCH DAMAGE.
- */
-
-#include <fcntl.h>
-#include <paths.h>
-#include <unistd.h>
-#include <stdlib.h>
-
-int
-daemon(int nochdir, int noclose)
-{
-	int fd;
-
-	switch (fork()) {
-	case -1:
-		return (-1);
-	case 0:
-		break;
-	default:
-		_exit(0);
-	}
-
-	if (setsid() == -1)
-		return (-1);
-
-	if (!nochdir)
-		(void)chdir("/");
-
-	if (!noclose && (fd = open(_PATH_DEVNULL, O_RDWR)) != -1) {
-		(void)dup2(fd, STDIN_FILENO);
-		(void)dup2(fd, STDOUT_FILENO);
-		(void)dup2(fd, STDERR_FILENO);
-		if (fd > 2)
-			(void)close(fd);
-	}
-	return (0);
-}
-#endif /* !HAVE_DAEMON */
 #if !HAVE_EXPLICIT_BZERO
 /* OPENBSD ORIGINAL: lib/libc/string/explicit_bzero.c */
 /*
@@ -765,7 +700,7 @@ fts_open(char * const *argv, int options,
 	 * descriptor we run anyway, just more slowly.
 	 */
 	if (!FTS_ISSET(FTS_NOCHDIR) &&
-	    (sp->fts_rfd = open(".", O_RDONLY | O_CLOEXEC)) == -1)
+	    (sp->fts_rfd = bx_fd_open_cloexec(".", O_RDONLY, 0)) == -1)
 		FTS_SET(FTS_NOCHDIR);
 
 	if (nitems == 0)
@@ -891,7 +826,7 @@ fts_read(FTS *sp)
 		p->fts_info = fts_stat(sp, p, 1, -1);
 		if (p->fts_info == FTS_D && !FTS_ISSET(FTS_NOCHDIR)) {
 			if ((p->fts_symfd =
-			    open(".", O_RDONLY | O_CLOEXEC)) == -1) {
+			    bx_fd_open_cloexec(".", O_RDONLY, 0)) == -1) {
 				p->fts_errno = errno;
 				p->fts_info = FTS_ERR;
 			} else
@@ -981,7 +916,7 @@ next:	tmp = p;
 			p->fts_info = fts_stat(sp, p, 1, -1);
 			if (p->fts_info == FTS_D && !FTS_ISSET(FTS_NOCHDIR)) {
 				if ((p->fts_symfd =
-				    open(".", O_RDONLY | O_CLOEXEC)) == -1) {
+				    bx_fd_open_cloexec(".", O_RDONLY, 0)) == -1) {
 					p->fts_errno = errno;
 					p->fts_info = FTS_ERR;
 				} else
@@ -1119,7 +1054,7 @@ fts_children(FTS *sp, int instr)
 	    FTS_ISSET(FTS_NOCHDIR))
 		return (sp->fts_child = fts_build(sp, instr));
 
-	if ((fd = open(".", O_RDONLY | O_CLOEXEC)) == -1)
+	if ((fd = bx_fd_open_cloexec(".", O_RDONLY, 0)) == -1)
 		return (NULL);
 	sp->fts_child = fts_build(sp, instr);
 	if (fchdir(fd)) {
@@ -1633,7 +1568,7 @@ fts_safe_changedir(FTS *sp, FTSENT *p, int fd, char *path)
 	newfd = fd;
 	if (FTS_ISSET(FTS_NOCHDIR))
 		return (0);
-	if (fd == -1 && (newfd = open(path, O_RDONLY|O_DIRECTORY|O_CLOEXEC)) == -1)
+	if (fd == -1 && (newfd = bx_fd_open_cloexec(path, O_RDONLY|O_DIRECTORY, 0)) == -1)
 		return (-1);
 	if (fstat(newfd, &sb) == -1) {
 		ret = -1;
@@ -1816,7 +1751,7 @@ mkfifoat(int fd, const char *path, mode_t mode)
 	/* Get our current directory then switch to the given one. */
 
 	if (fd != AT_FDCWD) {
-		if ((curfd = open(".", O_RDONLY | O_DIRECTORY, 0)) == -1)
+		if ((curfd = bx_fd_open_cloexec(".", O_RDONLY | O_DIRECTORY, 0)) == -1)
 			return -1;
 		if (fchdir(fd) == -1)
 			goto out;
@@ -1862,7 +1797,7 @@ mknodat(int fd, const char *path, mode_t mode, dev_t dev)
 	/* Get our current directory then switch to the given one. */
 
 	if (fd != AT_FDCWD) {
-		if ((curfd = open(".", O_RDONLY | O_DIRECTORY, 0)) == -1)
+		if ((curfd = bx_fd_open_cloexec(".", O_RDONLY | O_DIRECTORY, 0)) == -1)
 			return -1;
 		if (fchdir(fd) == -1)
 			goto out;
@@ -1975,7 +1910,7 @@ restart:
 	 * stdin and write to stderr unless a tty is required.
 	 */
 	if ((flags & RPP_STDIN) ||
-	    (input = output = open(_PATH_TTY, O_RDWR)) == -1) {
+	    (input = output = bx_fd_open_cloexec(_PATH_TTY, O_RDWR, 0)) == -1) {
 		if (flags & RPP_REQUIRE_TTY) {
 			errno = ENOTTY;
 			return(NULL);

@@ -15,6 +15,8 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
+#include "lib/child_runner.h"
 
 #include <sys/stat.h>
 #include <sys/socket.h>
@@ -239,13 +241,13 @@ inet_connect(const struct opts *opts, int *sd, const struct source *src,
 	LOG2("trying: %s, %s", src->ip, host);
 
 #if HAVE_SOCK_NONBLOCK
-	if ((*sd = socket(src->family, SOCK_STREAM | SOCK_NONBLOCK, 0))
+	if ((*sd = bx_fd_socket_cloexec(src->family, SOCK_STREAM | SOCK_NONBLOCK, 0))
 	    == -1) {
 		ERR("socket");
 		return -1;
 	}
 #else
-	if ((*sd = socket(src->family, SOCK_STREAM, 0))
+	if ((*sd = bx_fd_socket_cloexec(src->family, SOCK_STREAM, 0))
 	    == -1) {
 		ERR("socket");
 		return -1;
@@ -311,7 +313,7 @@ inet_listen(const struct opts *opts, int *sock, const struct source *bsrc)
 {
 	int flags;
 
-	if ((*sock = socket(bsrc->family, SOCK_STREAM, 0)) == -1) {
+	if ((*sock = bx_fd_socket_cloexec(bsrc->family, SOCK_STREAM, 0)) == -1) {
 		ERR("socket");
 		return -1;
 	}
@@ -575,7 +577,7 @@ protocol_auth_getpass(struct sess *sess, char *buf, size_t bufsz)
 	if (sess->opts->password_file != NULL) {
 		int fd;
 
-		fd = open(sess->opts->password_file, O_RDONLY);
+		fd = bx_fd_open_cloexec(sess->opts->password_file, O_RDONLY, 0);
 		if (fd == -1) {
 			ERR("%s: open", sess->opts->password_file);
 			return NULL;
@@ -861,6 +863,28 @@ listener_reap(int signal __attribute__((unused)))
 	}
 }
 
+struct listener_client {
+	struct sess *sess;
+	rsync_client_handler *handler;
+	const struct pollfd *listeners;
+	size_t listener_count;
+	int fd;
+	struct sockaddr_storage address;
+	socklen_t address_length;
+};
+
+static int
+listener_handle_client(void *data)
+{
+	struct listener_client *client = data;
+
+	for (size_t i = 0; i < client->listener_count; i++)
+		close(client->listeners[i].fd);
+	(void)signal(SIGCHLD, SIG_DFL);
+	return client->handler(client->sess, client->fd, &client->address,
+	    client->address_length);
+}
+
 int
 rsync_listen(struct sess *sess, rsync_client_handler *handler)
 {
@@ -943,40 +967,24 @@ rsync_listen(struct sess *sess, rsync_client_handler *handler)
 		assert(c > 0);
 
 		for (i = 0; i < bsrcsz; i++) {
-			struct sockaddr_storage saddr;
-			socklen_t slen;
-			int clsock;
-			pid_t pid;
-
 			if ((pfd[i].revents & POLLIN) == 0)
 				continue;
 
-			slen = sizeof(saddr);
-			clsock = accept(pfd[i].fd, (struct sockaddr *)&saddr,
-			    &slen);
-			if (clsock < 0) {
+			struct listener_client client = {
+				.sess = sess, .handler = handler, .listeners = pfd,
+				.listener_count = bsrcsz,
+				.address_length = sizeof(client.address),
+			};
+			client.fd = accept(pfd[i].fd,
+			    (struct sockaddr *)&client.address, &client.address_length);
+			if (client.fd < 0) {
 				/* XXX Log it, maybe? */
 				continue;
 			}
 
-			pid = fork();
-			if (pid != 0) {
-				/*
-				 * XXX Log it for pid < 0; in both cases, we do
-				 * not need the client socket in the parent.
-				 */
-				close(clsock);
-				continue;
-			}
-
-			/* Child, none of the listeners are needed anymore. */
-			for (i = 0; i < bsrcsz; i++)
-				close(pfd[i].fd);
-
-			/* Reset SIGCHLD, let the client handler manage it. */
-			(void)signal(SIGCHLD, SIG_DFL);
-
-			_exit((*handler)(sess, clsock, &saddr, slen));
+			(void)bx_child_fork_callback_start(listener_handle_client,
+			    &client, BX_CHILD_SIGNALS_INHERIT);
+			close(client.fd);
 		}
 	}
 

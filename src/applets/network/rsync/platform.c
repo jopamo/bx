@@ -3,6 +3,7 @@
  * applicable to openrsync at-large.
  */
 
+#include "lib/fd_ops.h"
 #include <sys/types.h>
 #include <sys/stat.h>
 
@@ -13,7 +14,7 @@
 #include <copyfile.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <libgen.h>
+#include "lib/path_ops.h"
 #include <limits.h>
 #include <paths.h>
 #include <stdlib.h>
@@ -39,9 +40,13 @@ apple_open_xattrs(const struct sess *sess, const struct flist *f, int oflags)
 		copyflags |= COPYFILE_NOFOLLOW;
 
 	/* Chop off the ._ */
-	if (asprintf(&path, "%s/%s", dirname(f->path),
-	    basename(f->path) + 2) == -1) {
-		ERR("asprintf");
+	char *dir = bx_path_dirname_dup(f->path);
+	if (dir == NULL)
+		return -1;
+	path = bx_path_join(dir, bx_path_basename_ptr(f->path) + 2);
+	free(dir);
+	if (path == NULL) {
+		ERR("AppleDouble path");
 		return -1;
 	}
 
@@ -68,7 +73,7 @@ apple_open_xattrs(const struct sess *sess, const struct flist *f, int oflags)
 		return -1;
 	}
 
-	fd = open(tmpfile, oflags);
+	fd = bx_fd_open_cloexec(tmpfile, oflags, 0);
 	serrno = errno;
 	unlink(tmpfile);
 
@@ -120,11 +125,7 @@ platform_flist_modify(const struct sess *sess, struct fl *fl)
 		ptrdiff_t stripdir;
 
 		f = &fl->flp[i];
-		base = strrchr(f->path, '/');
-		if (base == NULL)
-			base = f->path;
-		else
-			base++;
+		base = bx_path_basename_ptr(f->path);
 
 		if (strncmp(base, "._", 2) == 0)
 			goto hooksent;
@@ -136,7 +137,7 @@ platform_flist_modify(const struct sess *sess, struct fl *fl)
 
 		/* Setup the different bits */
 		if (asprintf(&ppath, "%.*s._%s",
-		    (int)(base - f->path), f->path, basename(f->path)) == -1) {
+		    (int)(base - f->path), f->path, base) == -1) {
 			ERR("asprintf --extended-attributes path");
 			return 0;
 		}
@@ -284,7 +285,7 @@ apple_merge_appledouble(const struct sess *sess, struct flist *f,
 	}
 
 	ffd = tfd = -1;
-	ffd = openat(fromfd, fname, O_RDONLY);
+	ffd = bx_fd_openat_cloexec(fromfd, fname, O_RDONLY, 0);
 	if (ffd == -1) {
 		ERR("%s: openat", fname);
 		return 0;
@@ -301,10 +302,10 @@ apple_merge_appledouble(const struct sess *sess, struct flist *f,
 	 * no real idea of what to expect type-wise..
 	 */
 	tflags = O_WRONLY | O_SYMLINK;
-	tfd = openat(tofd, newname, tflags);
+	tfd = bx_fd_openat_cloexec(tofd, newname, tflags, 0);
 	if (tfd == -1 && errno == EISDIR) {
 		tflags = (tflags & ~O_WRONLY) | O_DIRECTORY;
-		tfd = openat(tofd, newname, tflags);
+		tfd = bx_fd_openat_cloexec(tofd, newname, tflags, 0);
 	}
 
 	if (tfd == -1) {
@@ -348,7 +349,7 @@ platform_move_file(const struct sess *sess, struct flist *fl,
 	if (final && sess->opts->extended_attributes) {
 		const char *base;
 
-		base = basename((void *)toname);
+		base = bx_path_basename_ptr(toname);
 		if (strncmp(base, "._", 2) == 0) {
 			/*
 			 * The caller shouldn't do anything with the metadata
@@ -385,7 +386,7 @@ platform_finish_transfer(const struct sess *sess, struct flist *fl,
 	if ((fl->st.flags & FLSTAT_PLATFORM_UNLINKED) != 0)
 		return 1;
 
-	base = basename((void *)name);
+	base = bx_path_basename_ptr(name);
 	if (strncmp(base, "._", 2) != 0) {
 #ifdef NOTYET
 		/*

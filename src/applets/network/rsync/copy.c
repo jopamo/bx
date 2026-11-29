@@ -15,6 +15,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <assert.h>
 #if HAVE_ERR
@@ -23,7 +24,6 @@
 #include <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <libgen.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -530,7 +530,7 @@ move_file(int fromdfd, const char *fname, int todfd, const char *tname,
 	}
 
 	/* Fallback to a copy. */
-	fromfd = openat(fromdfd, fname, O_RDONLY | O_NOFOLLOW);
+	fromfd = bx_fd_openat_cloexec(fromdfd, fname, O_RDONLY | O_NOFOLLOW, 0);
 	if (fromfd == -1) {
 		ERR("openat from (%s)", fname);
 		return (-1);
@@ -541,7 +541,7 @@ move_file(int fromdfd, const char *fname, int todfd, const char *tname,
 	    errno == EACCES)
 		unlinkat(todfd, tname, AT_RESOLVE_BENEATH);
 
-	tofd = openat(todfd, tname, toflags, 0600);
+	tofd = bx_fd_openat_cloexec(todfd, tname, toflags, 0600);
 	if (tofd == -1) {
 		serrno = errno;
 		close(fromfd);
@@ -605,16 +605,16 @@ copy_file(int rootfd, const char *basedir, const struct flist *f)
 {
 	int fromfd, tofd, dfd;
 
-	dfd = openat(rootfd, basedir, O_RDONLY | O_DIRECTORY);
+	dfd = bx_fd_openat_cloexec(rootfd, basedir, O_RDONLY | O_DIRECTORY, 0);
 	if (dfd == -1)
 		err(ERR_FILE_IO, "%s: copy_file dfd: openat", basedir);
 
-	fromfd = openat(dfd, f->path, O_RDONLY | O_NOFOLLOW);
+	fromfd = bx_fd_openat_cloexec(dfd, f->path, O_RDONLY | O_NOFOLLOW, 0);
 	if (fromfd == -1)
 		err(ERR_FILE_IO, "%s/%s: copy_file fromfd: openat", basedir, f->path);
 	close(dfd);
 
-	tofd = openat(rootfd, f->path,
+	tofd = bx_fd_openat_cloexec(rootfd, f->path,
 	    O_WRONLY | O_NOFOLLOW | O_TRUNC | O_CREAT, 0600);
 	if (tofd == -1)
 		err(ERR_FILE_IO, "%s: copy_file tofd: openat", f->path);

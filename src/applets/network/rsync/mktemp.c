@@ -16,6 +16,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -136,7 +137,7 @@ mktemp_internalat(int pfd, char *path, int slen, enum tmpmode mode,
 				return(errno == ENOENT ? 0 : -1);
 			break;
 		case MKTEMP_FILE:
-			fd = openat(pfd, path, flags, S_IRUSR|S_IWUSR);
+			fd = bx_fd_openat_cloexec(pfd, path, flags, S_IRUSR|S_IWUSR);
 			if (fd != -1 || errno != EEXIST)
 				return(fd);
 			break;
@@ -336,11 +337,11 @@ mksock(const char *root, char *path)
 		return(-1);
 	}
 #if HAVE_SOCK_NONBLOCK
-	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC |
+	if ((fd = bx_fd_socket_cloexec(AF_UNIX, SOCK_STREAM |
 		SOCK_NONBLOCK, 0)) == -1)
 		return -1;
 #else
-	if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1)
+	if ((fd = bx_fd_socket_cloexec(AF_UNIX, SOCK_STREAM, 0)) == -1)
 		return -1;
 	if (fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) |
 		O_NONBLOCK) == -1)

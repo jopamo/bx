@@ -14,6 +14,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/mman.h>
 #include <sys/types.h>
@@ -180,7 +181,7 @@ hash_file_by_path(int rootfd, const char *path, off_t len, unsigned char *md)
 		return 0;
 	}
 
-	fd = openat(rootfd, path, O_RDONLY | O_NOFOLLOW);
+	fd = bx_fd_openat_cloexec(rootfd, path, O_RDONLY | O_NOFOLLOW, 0);
 	if (fd == -1)
 		return -1;
 

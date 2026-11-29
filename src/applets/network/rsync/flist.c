@@ -16,6 +16,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/types.h>
 #include COMPAT_MAJOR_MINOR_H
@@ -1031,7 +1032,7 @@ froot_open(const char *path)
 	}
 
 	froot->refcount = 1;
-	froot->rootfd = open(path, O_DIRECTORY);
+	froot->rootfd = bx_fd_open_cloexec(path, O_DIRECTORY, 0);
 	if (froot->rootfd == -1) {
 		ERR("open %s", path);
 		free(froot->rootpath);
@@ -2581,7 +2582,7 @@ flist_gen_syncfile(struct sess *sess, size_t argc, char **argv,
 	size_t		 tmpsz, pathsz, linksz, i, stripdir = 0;
 	const char	*cp;
 
-	if ((fd = open(sess->opts->syncfile, O_RDONLY, 0)) == -1) {
+	if ((fd = bx_fd_open_cloexec(sess->opts->syncfile, O_RDONLY, 0)) == -1) {
 		ERR("%s (1)", sess->opts->syncfile);
 		return 0;
 	}

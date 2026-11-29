@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "lib/open_resolve.h"
+#include "lib/fd_ops.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -46,7 +47,7 @@ bx_open_beneath(int dirfd, const char *path, int flags)
 #ifdef __linux__
 	return bx_openat_resolve(dirfd, path, flags, 0, RESOLVE_BENEATH);
 #elif defined(O_RESOLVE_BENEATH)
-	return openat(dirfd, path, flags | O_RESOLVE_BENEATH, 0);
+	return bx_fd_openat_cloexec(dirfd, path, flags | O_RESOLVE_BENEATH, 0);
 #else
 	(void)dirfd;
 	(void)flags;

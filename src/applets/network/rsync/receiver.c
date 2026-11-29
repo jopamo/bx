@@ -16,6 +16,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -912,7 +913,7 @@ rsync_receiver(struct sess *sess, struct cleanup_ctx *cleanup_ctx,
 	 */
 
 #ifdef O_DIRECTORY
-	dfd = open(root, O_RDONLY | O_DIRECTORY, 0);
+	dfd = bx_fd_open_cloexec(root, O_RDONLY | O_DIRECTORY, 0);
 	if (dfd == -1) {
 		if (!sess->opts->dry_run && flsz != 0) {
 			ERR("%s: open", root);
@@ -922,14 +923,14 @@ rsync_receiver(struct sess *sess, struct cleanup_ctx *cleanup_ctx,
 				WARN("%s: open", root);
 	}
 	if (sess->opts->temp_dir) {
-		tfd = open(sess->opts->temp_dir, O_RDONLY | O_DIRECTORY, 0);
+		tfd = bx_fd_open_cloexec(sess->opts->temp_dir, O_RDONLY | O_DIRECTORY, 0);
 		if (tfd == -1) {
 			if (!sess->opts->dry_run)
 				WARN("%s: open", sess->opts->temp_dir);
 		}
 	}
 #else
-	if ((dfd = open(root, O_RDONLY, 0)) == -1) {
+	if ((dfd = bx_fd_open_cloexec(root, O_RDONLY, 0)) == -1) {
 		if (!sess->opts->dry_run && flsz != 0) {
 			ERR("%s: open", root);
 			goto out;
@@ -957,7 +958,7 @@ rsync_receiver(struct sess *sess, struct cleanup_ctx *cleanup_ctx,
 		}
 	}
 	if (sess->opts->temp_dir) {
-		if ((tfd = open(sess->opts->temp_dir, O_RDONLY, 0)) == -1) {
+		if ((tfd = bx_fd_open_cloexec(sess->opts->temp_dir, O_RDONLY, 0)) == -1) {
 			if (!sess->opts->dry_run)
 				WARN("%s: open", sess->opts->temp_dir);
 		} else if (fstat(tfd, &st) == -1) {

@@ -15,6 +15,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -272,7 +273,7 @@ download_partial_fd(struct sess *sess, int rootfd, const struct flist *f)
 	}
 
 	/* Finally, we can open it. */
-	return openat(rootfd, partial_dir, O_DIRECTORY);
+	return bx_fd_openat_cloexec(rootfd, partial_dir, O_DIRECTORY, 0);
 err:
 	return -1;
 }
@@ -1571,9 +1572,9 @@ rsync_downloader(struct download *p, struct sess *sess, int *ofd, size_t flsz,
 		}
 		if (f->basis == BASIS_FUZZY && f->link) {
 			/* We have a fuzzy match, open it instead */
-			p->ofd = openat(rootfd, f->link, O_RDONLY | O_NONBLOCK);
+			p->ofd = bx_fd_openat_cloexec(rootfd, f->link, O_RDONLY | O_NONBLOCK, 0);
 		} else {
-			p->ofd = openat(rootfd, path, O_RDONLY | O_NONBLOCK);
+			p->ofd = bx_fd_openat_cloexec(rootfd, path, O_RDONLY | O_NONBLOCK, 0);
 		}
 
 		if (p->ofd == -1 && errno != ENOENT && rootfd != -1) {
@@ -1714,7 +1715,7 @@ rsync_downloader(struct download *p, struct sess *sess, int *ofd, size_t flsz,
 				rootfd = f->pdfd;
 				path = download_partial_filepath(f);
 			}
-			p->fd = openat(rootfd, path, O_RDWR | O_CREAT | O_NONBLOCK,
+			p->fd = bx_fd_openat_cloexec(rootfd, path, O_RDWR | O_CREAT | O_NONBLOCK,
 			    f->st.mode & ACCESSPERMS);
 			if (p->fd == -1) {
 				ERRX1("%s: open", path);

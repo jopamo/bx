@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: ISC */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/stat.h>
 #include <errno.h>
@@ -331,8 +332,8 @@ file_open(struct meta_file *out, int fd, int root, const char *path,
 		return n > 0 && (size_t)n < sizeof(out->path);
 	}
 	if (source)
-		out->fd = openat(root, path, O_PATH | O_CLOEXEC |
-		    (S_ISLNK(mode) ? O_NOFOLLOW : 0));
+		out->fd = bx_fd_openat_cloexec(root, path, O_PATH |
+		    (S_ISLNK(mode) ? O_NOFOLLOW : 0), 0);
 	else
 		out->fd = bx_openat_resolve(root, path,
 		    O_PATH | O_CLOEXEC | O_NOFOLLOW, 0,

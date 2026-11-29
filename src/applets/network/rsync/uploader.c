@@ -16,6 +16,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/stat.h>
 
@@ -1517,7 +1518,7 @@ pre_file_check_altdir(struct sess *sess, const struct upload *p,
 	int32_t saved_iflags = f->iflags;
 	int dfd, x;
 
-	dfd = openat(p->rootfd, root, O_RDONLY | O_DIRECTORY);
+	dfd = bx_fd_openat_cloexec(p->rootfd, root, O_RDONLY | O_DIRECTORY, 0);
 	if (dfd == -1) {
 		if (errno == ENOENT || is_partialdir || errno == EACCES)
 			return 1;
@@ -1679,8 +1680,8 @@ pre_file_fuzzy(struct sess *sess, struct upload *p, struct flist *f,
 			}
 		}
 
-		if ((dirfd = openat(p->rootfd, root, O_RDONLY | O_DIRECTORY |
-		    O_RESOLVE_BENEATH)) < 0) {
+		if ((dirfd = bx_fd_openat_cloexec(p->rootfd, root, O_RDONLY | O_DIRECTORY |
+		    O_RESOLVE_BENEATH, 0)) < 0) {
 			ERR("%s: pre_file_fuzzy: openat", root);
 			return -1;
 		}
@@ -1717,8 +1718,8 @@ pre_file_fuzzy(struct sess *sess, struct upload *p, struct flist *f,
 			continue;
 		}
 		if (st.st_size == f->st.size && st.st_mtime == f->st.mtime) {
-			if ((fd = openat(p->rootfd, pathbuf, O_RDONLY |
-			    O_NOFOLLOW | O_RESOLVE_BENEATH)) == -1) {
+			if ((fd = bx_fd_openat_cloexec(p->rootfd, pathbuf, O_RDONLY |
+			    O_NOFOLLOW | O_RESOLVE_BENEATH, 0)) == -1) {
 				ERR("%s: pre_file_fuzzy: openat", pathbuf);
 				sess->total_errors++;
 				continue;
@@ -1958,8 +1959,8 @@ fixed:
 
 	if (partialdir != NULL) {
 		*size = psize;
-		*filefd = openat(pdfd, download_partial_filepath(f),
-		    O_RDONLY | O_NOFOLLOW);
+		*filefd = bx_fd_openat_cloexec(pdfd, download_partial_filepath(f),
+		    O_RDONLY | O_NOFOLLOW, 0);
 		if (*filefd == -1 && (errno == EACCES || errno == EPERM)) {
 			sess->total_errors++;
 			if (pdfd != -1)
@@ -1985,7 +1986,7 @@ fixed:
 	} else if (!dry_full && rc < 3) {
 		assert(pdfd == -1);
 		*size = 0;
-		*filefd = openat(p->rootfd, f->path, O_RDONLY | O_NOFOLLOW);
+		*filefd = bx_fd_openat_cloexec(p->rootfd, f->path, O_RDONLY | O_NOFOLLOW, 0);
 		if (*filefd == -1 && (errno == EACCES || errno == EPERM)) {
 			sess->total_errors++;
 			if (!dry_run && unlinkat(p->rootfd, f->path, 0) == -1) {

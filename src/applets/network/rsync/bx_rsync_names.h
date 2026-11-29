@@ -51,10 +51,8 @@
 #define daemon_configure_filters bx_rsync_vendor_daemon_configure_filters
 #define daemon_connection_allowed bx_rsync_vendor_daemon_connection_allowed
 #define daemon_connection_limited bx_rsync_vendor_daemon_connection_limited
-#define daemon_do_execcmds bx_rsync_vendor_daemon_do_execcmds
 #define daemon_fill_hostinfo bx_rsync_vendor_daemon_fill_hostinfo
 #define daemon_finish_handshake bx_rsync_vendor_daemon_finish_handshake
-#define daemon_finish_prexfer bx_rsync_vendor_daemon_finish_prexfer
 #define daemon_install_symlink_filter bx_rsync_vendor_daemon_install_symlink_filter
 #define daemon_limit_verbosity bx_rsync_vendor_daemon_limit_verbosity
 #define daemon_normalize_path bx_rsync_vendor_daemon_normalize_path
@@ -285,9 +283,6 @@
 #if !HAVE_B64_NTOP
 #define b64_ntop bx_rsync_compat_b64_ntop
 #define b64_pton bx_rsync_compat_b64_pton
-#endif
-#if !HAVE_DAEMON
-#define daemon bx_rsync_compat_daemon
 #endif
 #if !HAVE_EXPLICIT_BZERO
 #define explicit_bzero bx_rsync_compat_explicit_bzero

@@ -14,13 +14,9 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/daemon_ops.h"
 
 #include <sys/types.h>
-#ifdef __FreeBSD__
-#include <sys/sbuf.h>
-#else
-#include "portable_sbuf.h"
-#endif
 #include <sys/time.h>
 
 #include <assert.h>
@@ -368,7 +364,7 @@ daemon_add_option(struct sess *sess, size_t *oargc, char ***oargv,
 
 static bool
 daemon_add_glob(struct sess *sess, const char *module, size_t *oargc,
-    char ***oargv, size_t *oargvsz, char *buf, struct sbuf *argsb)
+    char ***oargv, size_t *oargvsz, char *buf)
 {
 	glob_t glb = { 0 };
 	const char *pattern = buf;
@@ -416,11 +412,6 @@ daemon_add_glob(struct sess *sess, const char *module, size_t *oargc,
 		 * If we didn't match anything, then we assume it was supposed
 		 * to be a literal name.
 		 */
-		if (argsb != NULL) {
-			sbuf_cat(argsb, buf);
-			sbuf_putc(argsb, '\0');
-		}
-
 		ret = daemon_add_option(sess, oargc, oargv, oargvsz, buf);
 	} else {
 		/*
@@ -428,11 +419,6 @@ daemon_add_glob(struct sess *sess, const char *module, size_t *oargc,
 		 */
 		ret = true;
 		for (size_t i = 0; i < glb.gl_pathc; i++) {
-			if (argsb != NULL) {
-				sbuf_cat(argsb, glb.gl_pathv[i]);
-				sbuf_putc(argsb, '\0');
-			}
-
 			if (!daemon_add_option(sess, oargc, oargv, oargvsz,
 			    glb.gl_pathv[i])) {
 				ret = false;
@@ -450,56 +436,16 @@ daemon_read_options(struct sess *sess, const char *module, int fd,
     int *oargc, char ***oargv)
 {
 	char buf[BUFSIZ];
-	struct daemon_role *role;
-	struct sbuf *argsb, *reqsb;
 	char **argv;
-	size_t argc, argvsz, linesz;
-	bool fargs;
-
-	role = (void *)sess->role;
-	argv = NULL;
-	argc = 0;
-	fargs = false;
-	reqsb = NULL;
-
-	argsb = reqsb = NULL;
-	if (role->prexfer_pipe != -1) {
-		argsb = sbuf_new_auto();
-		if (argsb == NULL) {
-			daemon_client_error(sess, "daemon out of memory");
-			return -1;
-		}
-		reqsb = sbuf_new_auto();
-		if (reqsb == NULL) {
-			daemon_client_error(sess, "daemon out of memory");
-			return -1;
-		}
-	}
-
-	/*
-	 * At a minimum we'll have these three lines:
-	 *
-	 * --server
-	 * .
-	 * <module>[/<path>]
-	 *
-	 * So we'll start with an array sized for 4 arguments to allow a little
-	 * wiggle room, and we'll allocate in groups of 5 as we need more.
-	 */
-	argvsz = OPT_ALLOC_SLOTS;
-	argv = recallocarray(argv, 0, OPT_ALLOC_SLOTS, sizeof(*argv));
-	if (argv == NULL) {
-		daemon_client_error(sess, "daemon out of memory");
-		sbuf_delete(argsb);
-		sbuf_delete(reqsb);
-		if (argsb != NULL)
-			sbuf_delete(argsb);
-		if (reqsb != NULL)
-			sbuf_delete(reqsb);
-		return -1;
-	}
+	size_t argc = 0, argvsz = OPT_ALLOC_SLOTS, linesz;
+	bool fargs = false;
 
 	/* Leave argv[0] unused, as in the applet invocation. */
+	argv = calloc(argvsz, sizeof(*argv));
+	if (argv == NULL) {
+		daemon_client_error(sess, "daemon out of memory");
+		return -1;
+	}
 	argv[argc++] = NULL;
 
 	for (;;) {
@@ -508,88 +454,31 @@ daemon_read_options(struct sess *sess, const char *module, int fd,
 			daemon_client_error(sess,
 			    "protocol violation: expected option line");
 			errno = EINVAL;
-			if (argsb != NULL)
-				sbuf_delete(argsb);
-			if (reqsb != NULL)
-				sbuf_delete(reqsb);
-			return -1;
+			goto fail;
 		} else if (linesz == sizeof(buf)) {
 			daemon_client_error(sess, "line buffer overrun");
 			errno = EINVAL;
-			if (argsb != NULL)
-				sbuf_delete(argsb);
-			if (reqsb != NULL)
-				sbuf_delete(reqsb);
-			return -1;
+			goto fail;
 		} else if (linesz == 0) {
 			break;
 		}
 
-		/*
-		 * XXX Glob.
-		 */
 		if (fargs) {
-			/*
-			 * These get added to the request as-is, but they're
-			 * added to RSYNC_ARG# with the module/ stripped in
-			 * daemon_add_glob().
-			 */
-			if (reqsb != NULL) {
-				if (sbuf_len(reqsb) != 0)
-					sbuf_putc(reqsb, ' ');
-				sbuf_cat(reqsb, buf);
-			}
-
 			if (!daemon_add_glob(sess, module, &argc, &argv,
-			    &argvsz, buf, argsb))
+			    &argvsz, buf))
 				goto fail;
-		} else {
-			if (argsb != NULL) {
-				sbuf_cat(argsb, buf);
-				sbuf_putc(argsb, '\0');
-			}
-
-			if (!daemon_add_option(sess, &argc, &argv, &argvsz,
-			    buf))
-				goto fail;
+		} else if (!daemon_add_option(sess, &argc, &argv, &argvsz, buf)) {
+			goto fail;
 		}
 
 		if (strcmp(buf, ".") == 0)
 			fargs = true;
 	}
 
-	if (role->prexfer_pipe != -1) {
-		const char *wargs, *wreq;
-		size_t wargsz;
-
-		wargs = wreq = NULL;
-		wargsz = 0;
-
-		if (sbuf_finish(argsb) == 0) {
-			wargs = sbuf_data(argsb);
-			wargsz = sbuf_len(argsb);
-		}
-
-		if (sbuf_finish(reqsb) == 0)
-			wreq = sbuf_data(reqsb);
-
-		if (!daemon_finish_prexfer(sess, wreq, wargs, wargsz))
-			goto fail;
-
-		sbuf_delete(argsb);
-		sbuf_delete(reqsb);
-	}
-
 	*oargc = (int)argc;
 	*oargv = argv;
 	return 0;
 fail:
-	if (argsb != NULL)
-		sbuf_delete(argsb);
-	if (reqsb != NULL)
-		sbuf_delete(reqsb);
-	if (role->prexfer_pipe != -1)
-		(void)daemon_finish_prexfer(sess, NULL, NULL, 0);
 	for (size_t i = 0; i < argc; i++)
 		free(argv[i]);
 	free(argv);
@@ -1059,8 +948,6 @@ rsync_daemon_handler(struct sess *sess, int fd, struct sockaddr_storage *saddr,
 
 	role = (void *)sess->role;
 	role->dstate = DSTATE_INIT;
-	role->prexfer_pid = 0;
-	role->prexfer_pipe = -1;
 	role->role.client = fd;
 	assert(role->lockfd == -1);
 
@@ -1189,8 +1076,11 @@ rsync_daemon_handler(struct sess *sess, int fd, struct sockaddr_storage *saddr,
 	if (!daemon_setup_logfile(sess, module))
 		goto fail;
 
-	if (!daemon_do_execcmds(sess, module))
+	if (cfg_has_param(role->dcfg, module, "pre-xfer exec") ||
+	    cfg_has_param(role->dcfg, module, "post-xfer exec")) {
+		daemon_client_error(sess, "%s: transfer hooks are not supported", module);
 		goto fail;
+	}
 
 	/*
 	 * openrsync does not honor 'dont compress' because it may be actively
@@ -1332,7 +1222,6 @@ done:
 		role->lockfd = -1;
 	}
 
-	close(role->prexfer_pipe);
 	free(role->auth_user);
 	free(role->refused.refused_shopts);
 	free(role->refused.refused_lopts);
@@ -1352,7 +1241,6 @@ fail:
 		role->lockfd = -1;
 	}
 
-	close(role->prexfer_pipe);
 	free(role->auth_user);
 	free(role->refused.refused_shopts);
 	free(role->refused.refused_lopts);
@@ -1522,8 +1410,13 @@ rsync_daemon(int argc, char *argv[], struct opts *daemon_opts)
 
 	poll_timeout = -1;
 
-	if (!role.socket_initiator && detach && daemon(1, 0) == -1)
-		err(ERR_IPC, "daemon");
+	if (!role.socket_initiator && detach) {
+		rc = bx_daemonize(false, false);
+		if (rc < 0)
+			err(ERR_IPC, "daemon");
+		if (rc > 0)
+			_exit(0);
+	}
 
 #ifdef __APPLE__
 	/*

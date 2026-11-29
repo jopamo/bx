@@ -15,6 +15,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/mman.h>
 #include <sys/param.h>
@@ -1888,7 +1889,7 @@ rsync_sender(struct sess *sess, int fdin,
 				up.stat.fd = bx_open_beneath(dirfd, opath,
 				    oflags);
 			} else {
-				up.stat.fd = openat(dirfd, opath, oflags, 0);
+				up.stat.fd = bx_fd_openat_cloexec(dirfd, opath, oflags, 0);
 			}
 
 			if (nextfl->froot != NULL) {

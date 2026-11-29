@@ -14,6 +14,7 @@
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 #include "config.h"
+#include "lib/fd_ops.h"
 
 #include <sys/types.h>
 
@@ -178,7 +179,7 @@ rsync_batch(struct cleanup_ctx *cleanup_ctx, struct opts *opts,
 	cleanup_set_session(cleanup_ctx, &sess);
 	cleanup_release(cleanup_ctx);
 
-	batch_fd = open(sess.opts->read_batch, O_RDONLY);
+	batch_fd = bx_fd_open_cloexec(sess.opts->read_batch, O_RDONLY, 0);
 	if (batch_fd == -1) {
 		ERR("%s: open", sess.opts->read_batch);
 		return ERR_IPC;
@@ -240,7 +241,7 @@ batch_open(struct sess *sess)
 	assert(sess->opts->write_batch != NULL);
 	assert(sess->wbatch_fd == -1);
 
-	batch_fd = open(sess->opts->write_batch,
+	batch_fd = bx_fd_open_cloexec(sess->opts->write_batch,
 	    O_WRONLY | O_TRUNC | O_CREAT, 0600);
 	if (batch_fd == -1) {
 		ERR("%s: open", sess->opts->write_batch);
