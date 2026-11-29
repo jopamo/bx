@@ -2330,6 +2330,11 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
             size_t start = lexer->offset;
             do {
                 (void)ash_lexer_advance(lexer);
+                /* Here-document spans own their raw spelling. Keep a logical
+                 * literal together so a continuation cannot split a tilde prefix. */
+                if (lexer->here_document_source && ash_is_line_continuation_at(lexer->input, lexer->length, lexer->offset)) {
+                    ash_lexer_skip_line_continuations(lexer);
+                }
             } while (!ash_lexer_at_end(lexer) && strchr(double_quoted ? "\\\"$`" : "\\'\"$`", ash_lexer_peek(lexer, 0u)) == NULL);
             result = (lexer->here_document_source ? ash_word_add_part : ash_word_append_span)(word, ASH_WORD_TEXT, double_quoted ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE, location, lexer->input + start,
                                                                                               lexer->offset - start) == 0
