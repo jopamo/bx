@@ -2941,6 +2941,12 @@ static int ash_execute_ast_case_body(
         return 2;
     }
 
+    char* const words[] = {"case", subject, "in"};
+    if (!ash_trace_words(shell, words, sizeof(words) / sizeof(words[0]))) {
+        free(subject);
+        return 2;
+    }
+
     int status = 0;
     bool falling_through = false;
     for (size_t i = 0u;
@@ -3247,7 +3253,7 @@ static void ash_print_help(FILE* stream, const char* progname) {
         fprintf(stream, "  --norc       do not read ~/.bashrc\n");
     }
     if (strcmp(progname, "bash") != 0)
-        fprintf(stream, "  -x           trace simple commands and for iterations to stderr (PS4 prefix)\n");
+        fprintf(stream, "  -x           trace simple commands, for iterations and case subjects to stderr (PS4 prefix)\n");
     const char* onecmd = strcmp(progname, "bash") == 0 ? "onecmd, " : "";
     fprintf(stream, "  -o option-name\n");
     fprintf(stream, "               set allexport, errexit, hashall, noclobber, noexec, noglob, nounset, %sphysical, pipefail, or %s\n", onecmd, strcmp(progname, "bash") == 0 ? "verbose" : "verbose/xtrace");
