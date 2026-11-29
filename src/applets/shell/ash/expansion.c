@@ -1196,8 +1196,13 @@ static bool ash_parameter_remove_match(struct ash_shell* shell, struct ash_opera
     char empty[] = "";
     char* text = frame->snapshot.data != NULL ? frame->snapshot.data : empty;
     bool expanded = false;
+    size_t selected = prefix ? 0u : length;
+    /* An empty expanded pattern can only remove the empty string. */
+    if (frame->capture.length == 0u) {
+        goto complete;
+    }
     const struct ash_pattern_options options = {.purpose = ASH_PATTERN_PARAMETER_REMOVE, .domain = ASH_PATTERN_STRING};
-    enum ash_pattern_compile_result compiled = ash_pattern_compile(frame->capture.data != NULL ? frame->capture.data : "", frame->capture.length, &options, &pattern);
+    enum ash_pattern_compile_result compiled = ash_pattern_compile(frame->capture.data, frame->capture.length, &options, &pattern);
     if (compiled != ASH_PATTERN_COMPILE_OK) {
         if (compiled == ASH_PATTERN_COMPILE_NO_MEMORY) {
             (void)ash_expansion_oom(shell);
@@ -1209,7 +1214,6 @@ static bool ash_parameter_remove_match(struct ash_shell* shell, struct ash_opera
         goto out;
     }
     /* Only this owned snapshot is temporarily terminated for prefix matching. */
-    size_t selected = prefix ? 0u : length;
     mbstate_t state = {0};
     for (size_t position = 0u;;) {
         char saved = text[position];
@@ -1238,6 +1242,7 @@ static bool ash_parameter_remove_match(struct ash_shell* shell, struct ash_opera
         }
         position += ash_character_width(text + position, length - position, &state);
     }
+complete:
     completion->owned = frame->snapshot;
     frame->snapshot = (struct bx_text_buffer){0};
     completion->text = completion->owned.data != NULL ? completion->owned.data + (prefix ? selected : 0u) : "";
