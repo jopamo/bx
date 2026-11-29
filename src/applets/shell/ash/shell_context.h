@@ -159,6 +159,7 @@ bool ash_shell_context_init(
 );
 bool ash_shell_context_invariants(const struct ash_shell* shell);
 void ash_shell_context_assert_invariants(const struct ash_shell* shell);
+struct ash_lexer_options ash_shell_expansion_lexer_options(const struct ash_shell* shell);
 /* Parser storage must be unowned and remain at this address until destroyed. */
 struct ash_parser* ash_shell_context_begin_parse(
     struct ash_shell* shell,

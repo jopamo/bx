@@ -261,21 +261,22 @@ bool ash_shell_context_init(
     return true;
 }
 
+struct ash_lexer_options ash_shell_expansion_lexer_options(const struct ash_shell* shell) {
+    return (struct ash_lexer_options){.lexical_locale = ash_locale_lexical(shell),
+                                      .flags = ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) ? ASH_LEXER_BASH_PARAMETER_WORDS : 0u};
+}
+
 static struct ash_parser_config ash_shell_context_parser_config(const struct ash_shell* shell) {
+    struct ash_lexer_options lexer = ash_shell_expansion_lexer_options(shell);
+    if (ash_shell_policy_is_bash(&shell->policy))
+        lexer.flags |= ASH_LEXER_COMBINED_REDIRECTION | ASH_LEXER_STDERR_PIPE | ASH_LEXER_HERE_STRING | ASH_LEXER_PROCESS_SUBSTITUTION | ASH_LEXER_CASE_TEST_NEXT;
+    if (ash_shopt_enabled(&shell->shopt, ASH_SHOPT_EXTGLOB))
+        lexer.flags |= ASH_LEXER_EXTGLOB;
     return (struct ash_parser_config){
         .extended_pipeline_negation = ash_shell_policy_is_bash(&shell->policy),
         .conditional_commands = ash_shell_policy_is_bash(&shell->policy),
-        .aliases =
-            ash_shell_policy_expands_aliases(&shell->policy) ?
-                shell->aliases :
-                NULL,
-        .lexer = {
-            .lexical_locale = ash_locale_lexical(shell),
-            .flags = (ash_shell_policy_is_bash(&shell->policy)
-                ? ASH_LEXER_COMBINED_REDIRECTION | ASH_LEXER_STDERR_PIPE | ASH_LEXER_HERE_STRING | ASH_LEXER_PROCESS_SUBSTITUTION | ASH_LEXER_CASE_TEST_NEXT
-                : 0u) |
-                (ash_shopt_enabled(&shell->shopt, ASH_SHOPT_EXTGLOB) ? ASH_LEXER_EXTGLOB : 0u),
-        },
+        .aliases = ash_shell_policy_expands_aliases(&shell->policy) ? shell->aliases : NULL,
+        .lexer = lexer,
     };
 }
 

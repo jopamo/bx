@@ -69,9 +69,9 @@ enum ash_lexer_flag {
     ASH_LEXER_HERE_STRING = 1u << 3,
     ASH_LEXER_PROCESS_SUBSTITUTION = 1u << 4,
     ASH_LEXER_CASE_TEST_NEXT = 1u << 5,
-    ASH_LEXER_QUOTED_DOCUMENT_PARAMETERS = 1u << 6,
+    ASH_LEXER_BASH_PARAMETER_WORDS = 1u << 6,
     ASH_LEXER_FLAG_ALL = ASH_LEXER_EXTGLOB | ASH_LEXER_COMBINED_REDIRECTION | ASH_LEXER_STDERR_PIPE | ASH_LEXER_HERE_STRING | ASH_LEXER_PROCESS_SUBSTITUTION | ASH_LEXER_CASE_TEST_NEXT |
-        ASH_LEXER_QUOTED_DOCUMENT_PARAMETERS,
+        ASH_LEXER_BASH_PARAMETER_WORDS,
 };
 
 struct ash_lexer_options {
@@ -164,6 +164,8 @@ enum ash_operand_quote_mode {
     ASH_OPERAND_BASH_DOUBLE_QUOTED,
     /* Outer quote removal exposes an unquoted pattern or diagnostic word. */
     ASH_OPERAND_BASH_DOCUMENT_UNQUOTED,
+    /* A direct document diagnostic has ordinary quotes, not dollar-quotes. */
+    ASH_OPERAND_DOCUMENT_MESSAGE,
 };
 /*
  * Scan a bounded parameter-operator operand, preserving internal quotes.

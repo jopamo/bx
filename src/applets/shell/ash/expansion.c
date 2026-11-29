@@ -903,7 +903,7 @@ static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct a
     }
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, origin, source, position);
-    lexer.options.lexical_locale = ash_locale_lexical(shell);
+    lexer.options = ash_shell_expansion_lexer_options(shell);
     lexer.here_document_source = part->here_document_source;
     lexer.here_document_strip_tabs = part->here_document_strip_tabs;
     if (!ash_lexer_discard_remaining(&lexer)) {
@@ -1380,7 +1380,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     }
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, origin, source, position);
-    lexer.options.lexical_locale = ash_locale_lexical(shell);
+    lexer.options = ash_shell_expansion_lexer_options(shell);
     lexer.here_document_source = part->here_document_source;
     lexer.here_document_strip_tabs = part->here_document_strip_tabs;
     if (!ash_lexer_discard_remaining(&lexer)) {
@@ -1388,12 +1388,15 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
         return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     lexer.length = length - delimiter_length;
-    /* Unlike a replacement value, a diagnostic exposed by document quote
-     * removal is parsed as its own word, just like a removal pattern. */
-    bool double_quoted = ash_word_part_is_quoted(part) && action != ASH_OPERAND_REMOVE_PREFIX && action != ASH_OPERAND_REMOVE_SUFFIX && !(joined_header && action == ASH_OPERAND_ERROR);
+    bool bash_words = (lexer.options.flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u;
+    bool diagnostic = bash_words && action == ASH_OPERAND_ERROR;
+    bool double_quoted = ash_word_part_is_quoted(part) && action != ASH_OPERAND_REMOVE_PREFIX && action != ASH_OPERAND_REMOVE_SUFFIX && !diagnostic;
     enum ash_operand_quote_mode mode = ASH_OPERAND_UNQUOTED;
-    if ((double_quoted || joined_header) && ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
+    if ((double_quoted || joined_header) && bash_words) {
         mode = double_quoted ? ASH_OPERAND_BASH_DOUBLE_QUOTED : ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
+    }
+    else if (diagnostic && part->here_document_source) {
+        mode = ASH_OPERAND_DOCUMENT_MESSAGE;
     }
     else if (double_quoted) {
         mode = part->backquote_escape_double_quote ? ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES : ASH_OPERAND_DOUBLE_QUOTED;
@@ -1501,7 +1504,7 @@ bool ash_expand_prompt(struct ash_shell* shell, const char* name, const char* pr
     }
     struct ash_lexer lexer;
     ash_lexer_init(&lexer, name, prompt, strlen(prompt));
-    lexer.options.lexical_locale = ash_locale_lexical(shell);
+    lexer.options = ash_shell_expansion_lexer_options(shell);
     struct ash_word word;
     enum ash_lexer_result result = ash_lexer_scan_expansion_string(&lexer, &word, ASH_QUOTE_NONE);
     bool valid = result == ASH_LEXER_TOKEN && ash_expand(shell, &word, context, output, NULL);
@@ -1580,11 +1583,8 @@ bool ash_expand_here_document(struct ash_shell* shell,
     }
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, *location, body, length);
-    lexer.options.lexical_locale = ash_locale_lexical(shell);
-    bool bash_document = ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX);
-    if (bash_document) {
-        lexer.options.flags |= ASH_LEXER_QUOTED_DOCUMENT_PARAMETERS;
-    }
+    lexer.options = ash_shell_expansion_lexer_options(shell);
+    bool bash_document = (lexer.options.flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u;
     struct ash_word word;
     enum ash_lexer_result result = ash_lexer_scan_here_document(&lexer, &word, strip_tabs);
     bool expanded = false;
