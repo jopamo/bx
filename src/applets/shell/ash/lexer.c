@@ -1897,6 +1897,10 @@ static bool ash_lexer_bridge_operand_parameter(struct ash_lexer* lexer, bool* in
     return true;
 }
 
+static bool ash_quoted_operand_escapes(bool inner_quote, char next) {
+    return inner_quote || (next != '\0' && strchr("$`\"\\}", next) != NULL);
+}
+
 /* Probe a copy of the cursor. A nonzero joined_end publishes the match;
  * failure to recognize the spelling consumes no caller input. */
 static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* lexer, bool* inner_quote, size_t* joined_end) {
@@ -1930,6 +1934,7 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
     size_t prefix_end = position + 1u;
     if (strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
         enum ash_quote_kind operand_quote = ch == '#' || ch == '%' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
+        bool initial_quote = quoted;
         ash_lexer_advance_count(lexer, prefix_end - lexer->offset);
         for (;;) {
             ash_lexer_skip_line_continuations(lexer);
@@ -1940,21 +1945,28 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
                 if (result != ASH_LEXER_TOKEN)
                     return result;
             }
-            else if (ch == '\\' && quoted && operand_quote == ASH_QUOTE_DOUBLE) {
+            else if (ch == '"' && operand_quote == ASH_QUOTE_DOUBLE) {
+                quoted = !quoted;
+                (void)ash_lexer_advance(lexer);
+            }
+            else if (ch == '\\' && operand_quote == ASH_QUOTE_DOUBLE) {
                 char next = ash_lexer_peek(lexer, 1u);
                 /* A brace or single quote exposed by removal can change
                  * the boundary. Leave those to the outer operand scanner. */
                 if (next == '\0' || next == '}' || next == '\'')
                     break;
-                ash_lexer_advance_count(lexer, 2u);
+                ash_lexer_advance_count(lexer, ash_quoted_operand_escapes(quoted, next) ? 2u : 1u);
             }
             else if (ch == '\0' || strchr("}\"'\\`({", ch) != NULL) {
-                /* A top-level quote or escape still needs outer quote removal. */
                 break;
             }
             else
                 (void)ash_lexer_advance(lexer);
         }
+        /* A selected word is scanned again with the operator's quote state.
+         * Only publish spans whose quotes balance within that word. */
+        if (quoted != initial_quote)
+            return ASH_LEXER_TOKEN;
         position = lexer->offset;
     }
     else if (colon)
@@ -2418,7 +2430,7 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
             (void)ash_lexer_advance(lexer);
             continue;
         }
-        if (ch == '\\' && (!double_quoted || inner_quote || (ash_lexer_peek(lexer, 1u) != '\0' && strchr("$`\"\\}", ash_lexer_peek(lexer, 1u)) != NULL))) {
+        if (ch == '\\' && (!double_quoted || ash_quoted_operand_escapes(inner_quote, ash_lexer_peek(lexer, 1u)))) {
             result = ash_lexer_scan_backslash(lexer, word);
         }
         else if (ch == '\'' && !double_quoted) {
