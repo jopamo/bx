@@ -764,6 +764,7 @@ struct ash_expansion_component {
     bool quoted;
     bool new_field;
     size_t joined_end;
+    size_t opening_operand_end;
     size_t ending_operand_width;
 };
 
@@ -1881,9 +1882,19 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
     size_t ifs_length = strlen(ifs);
     struct ash_split_candidate candidate = {0};
     size_t delimiter_component = 0u;
+    size_t leading_end = 0u;
+    enum { AT_HEAD, HEAD_WHITE, HEAD_DELIMITED } leading = AT_HEAD;
     bool ok = true;
     for (size_t i = 0u; ok && i < components->count; i++) {
         const struct ash_expansion_component* component = &components->values[i];
+        if (component->opening_operand_end != 0u) {
+            if (i >= leading_end)
+                leading = AT_HEAD;
+            if (leading_end < component->opening_operand_end)
+                leading_end = component->opening_operand_end;
+        }
+        if (component->new_field)
+            leading_end = 0u;
         if (component->new_field && !ash_split_candidate_emit(shell, &candidate, fields, patterns)) {
             ok = false;
             break;
@@ -1892,6 +1903,7 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
         size_t length = component->text.length;
         if (!component->split || ifs_length == 0u) {
             if (length != 0u || component->quoted) {
+                leading_end = 0u;
                 if (candidate.delimiter != ASH_SPLIT_NONE && !ash_split_candidate_emit(shell, &candidate, fields, patterns)) {
                     ok = false;
                     break;
@@ -1903,7 +1915,19 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
             for (size_t position = 0u; ok && position < length;) {
                 size_t delimiter = ash_ifs_delimiter_length(ifs, ifs_length, text + position, length - position);
                 if (delimiter != 0u) {
-                    if (ash_ifs_whitespace(ifs, (unsigned char)text[position])) {
+                    bool white = ash_ifs_whitespace(ifs, (unsigned char)text[position]);
+                    /* Leading whitespace and one adjacent nonwhite delimiter
+                     * are consumed inside the operand, not after its prefix. */
+                    if (i < leading_end && (white || leading == HEAD_WHITE)) {
+                        if (!white)
+                            leading = HEAD_DELIMITED;
+                        else if (leading == AT_HEAD)
+                            leading = HEAD_WHITE;
+                        position += delimiter;
+                        continue;
+                    }
+                    leading_end = 0u;
+                    if (white) {
                         if (candidate.delimiter == ASH_SPLIT_NONE) {
                             candidate.delimiter = ASH_SPLIT_WHITE;
                             delimiter_component = i;
@@ -1918,6 +1942,7 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
                     position += delimiter;
                     continue;
                 }
+                leading_end = 0u;
                 if (candidate.delimiter != ASH_SPLIT_NONE && !ash_split_candidate_emit(shell, &candidate, fields, patterns)) {
                     ok = false;
                     break;
@@ -2275,6 +2300,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
                         goto fail;
                 }
                 else if ((frame->quoted_at || frame->keep_at_fields || ash_operand_at_protects_members(ifs)) && components->count > frame->component_start) {
+                    components->values[frame->component_start].opening_operand_end = components->count;
                     components->values[components->count - 1u].ending_operand_width = components->count - frame->component_start;
                 }
             }
