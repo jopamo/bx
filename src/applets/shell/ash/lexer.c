@@ -2288,7 +2288,10 @@ static enum ash_lexer_result ash_lexer_scan_backslash(
         );
 }
 
-static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, bool double_quoted, bool backquote_escape_double_quote) {
+static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode) {
+    bool double_quoted = mode != ASH_OPERAND_UNQUOTED;
+    bool backquote_escape_double_quote = mode == ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES;
+    bool inner_quote = false;
     while (!ash_lexer_at_end(lexer)) {
         ash_lexer_skip_line_continuations(lexer);
         if (ash_lexer_at_end(lexer)) {
@@ -2297,9 +2300,14 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
         char ch = ash_lexer_peek(lexer, 0u);
         enum ash_lexer_result result;
         if (double_quoted && ch == '"') {
-            return ash_lexer_fail(lexer, ASH_LEXER_ERROR, ash_lexer_current_location(lexer), "unescaped double quote in quoted parameter operand");
+            if (mode != ASH_OPERAND_BASH_DOUBLE_QUOTED) {
+                return ash_lexer_fail(lexer, ASH_LEXER_ERROR, ash_lexer_current_location(lexer), "unescaped double quote in quoted parameter operand");
+            }
+            inner_quote = !inner_quote;
+            (void)ash_lexer_advance(lexer);
+            continue;
         }
-        if (ch == '\\' && (!double_quoted || (ash_lexer_peek(lexer, 1u) != '\0' && strchr("$`\"\\}", ash_lexer_peek(lexer, 1u)) != NULL))) {
+        if (ch == '\\' && (!double_quoted || inner_quote || (ash_lexer_peek(lexer, 1u) != '\0' && strchr("$`\"\\}", ash_lexer_peek(lexer, 1u)) != NULL))) {
             result = ash_lexer_scan_backslash(lexer, word);
         }
         else if (ch == '\'' && !double_quoted) {
@@ -2345,6 +2353,9 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
         if (result != ASH_LEXER_TOKEN) {
             return result;
         }
+    }
+    if (inner_quote) {
+        return ash_lexer_fail(lexer, ASH_LEXER_INCOMPLETE, word->location, "unterminated double quote");
     }
     if (double_quoted && word->count == 0u && ash_word_append_span(word, ASH_WORD_TEXT, ASH_QUOTE_DOUBLE, word->location, "", 0u) != 0) {
         return ash_lexer_fail(lexer, ASH_LEXER_ERROR, word->location, "out of memory");
@@ -2737,13 +2748,13 @@ enum ash_lexer_result ash_lexer_scan_here_document(struct ash_lexer* lexer, stru
     return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_here_document_active(lexer, word, strip_tabs));
 }
 
-enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, bool double_quoted, bool backquote_escape_double_quote) {
+enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode) {
     ash_word_init(word, ash_lexer_current_location(lexer));
     locale_t previous;
     if (!ash_lexer_locale_enter(lexer, &previous)) {
         return ASH_LEXER_ERROR;
     }
-    return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_parameter_operand_active(lexer, word, double_quoted, backquote_escape_double_quote));
+    return ash_lexer_locale_leave(lexer, previous, ash_lexer_scan_parameter_operand_active(lexer, word, mode));
 }
 
 enum ash_lexer_fragment_result ash_lexer_classify_fragment_with_options(

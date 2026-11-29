@@ -155,19 +155,18 @@ enum ash_lexer_result ash_lexer_scan_here_document(
     struct ash_word* word,
     bool strip_tabs
 );
+enum ash_operand_quote_mode {
+    ASH_OPERAND_UNQUOTED,
+    ASH_OPERAND_DOUBLE_QUOTED,
+    ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES,
+    ASH_OPERAND_BASH_DOUBLE_QUOTED,
+};
 /*
  * Scan a bounded parameter-operator operand, preserving internal quotes.
- * Removal ignores enclosing quotes; other operators pass their inherited
- * double-quote context and whether it also applies inside backquotes.
- * Reject unescaped inner double quotes in that context, for which SC 2.2.3
- * leaves behavior unspecified.
+ * Removal ignores enclosing quotes. In an inherited double-quote context,
+ * only the Bash mode accepts paired unescaped inner double quotes.
  */
-enum ash_lexer_result ash_lexer_scan_parameter_operand(
-    struct ash_lexer* lexer,
-    struct ash_word* word,
-    bool double_quoted,
-    bool backquote_escape_double_quote
-);
+enum ash_lexer_result ash_lexer_scan_parameter_operand(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode);
 void ash_token_destroy(struct ash_token* token);
 const char* ash_token_kind_name(enum ash_token_kind kind);
 bool ash_token_kind_valid(enum ash_token_kind kind);
