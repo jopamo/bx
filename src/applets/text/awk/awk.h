@@ -173,6 +173,7 @@ extern Cell	*symtabloc;	/* SYMTAB */
 typedef struct Node {
 	int	ntype;
 	struct	Node *nnext;
+	struct	Node *alloc_next, **alloc_link;
 	int	lineno;
 	int	nobj;
 	struct	Node *narg[1];	/* variable: actual size set by calling malloc */
@@ -273,6 +274,7 @@ typedef struct gtt {	/* gototab */
 } gtt;
 
 typedef struct fa {
+	struct fa *compiled_next;
 	gtt	*gototab;
 	uschar	*out;
 	uschar	*restr;

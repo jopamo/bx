@@ -4499,7 +4499,7 @@ break;
 case 53:
 	{ if (constnode(yystack.l_mark[0].p)) {
 			yyval.p = op3(yystack.l_mark[-1].i, NIL, yystack.l_mark[-2].p, (Node*)makedfa(strnode(yystack.l_mark[0].p), 0));
-			free(yystack.l_mark[0].p);
+			nodefree(yystack.l_mark[0].p);
 		  } else
 			yyval.p = op3(yystack.l_mark[-1].i, (Node *)1, yystack.l_mark[-2].p, yystack.l_mark[0].p); }
 break;
@@ -4548,7 +4548,7 @@ break;
 case 70:
 	{ if (constnode(yystack.l_mark[0].p)) {
 			yyval.p = op3(yystack.l_mark[-1].i, NIL, yystack.l_mark[-2].p, (Node*)makedfa(strnode(yystack.l_mark[0].p), 0));
-			free(yystack.l_mark[0].p);
+			nodefree(yystack.l_mark[0].p);
 		  } else
 			yyval.p = op3(yystack.l_mark[-1].i, (Node *)1, yystack.l_mark[-2].p, yystack.l_mark[0].p); }
 break;
@@ -4779,7 +4779,7 @@ break;
 case 162:
 	{ if (constnode(yystack.l_mark[-1].p)) {
 			yyval.p = op3(MATCHFCN, NIL, yystack.l_mark[-3].p, (Node*)makedfa(strnode(yystack.l_mark[-1].p), 1));
-			free(yystack.l_mark[-1].p);
+			nodefree(yystack.l_mark[-1].p);
 		  } else
 			yyval.p = op3(MATCHFCN, (Node *)1, yystack.l_mark[-3].p, yystack.l_mark[-1].p); }
 break;
@@ -4807,7 +4807,7 @@ break;
 case 170:
 	{ if (constnode(yystack.l_mark[-3].p)) {
 			yyval.p = op4(yystack.l_mark[-5].i, NIL, (Node*)makedfa(strnode(yystack.l_mark[-3].p), 1), yystack.l_mark[-1].p, rectonode());
-			free(yystack.l_mark[-3].p);
+			nodefree(yystack.l_mark[-3].p);
 		  } else
 			yyval.p = op4(yystack.l_mark[-5].i, (Node *)1, yystack.l_mark[-3].p, yystack.l_mark[-1].p, rectonode()); }
 break;
@@ -4817,7 +4817,7 @@ break;
 case 172:
 	{ if (constnode(yystack.l_mark[-5].p)) {
 			yyval.p = op4(yystack.l_mark[-7].i, NIL, (Node*)makedfa(strnode(yystack.l_mark[-5].p), 1), yystack.l_mark[-3].p, yystack.l_mark[-1].p);
-			free(yystack.l_mark[-5].p);
+			nodefree(yystack.l_mark[-5].p);
 		  } else
 			yyval.p = op4(yystack.l_mark[-7].i, (Node *)1, yystack.l_mark[-5].p, yystack.l_mark[-3].p, yystack.l_mark[-1].p); }
 break;

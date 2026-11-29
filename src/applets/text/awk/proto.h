@@ -65,6 +65,9 @@ extern	int	pgetc(void);
 extern	char	*cursource(void);
 
 extern	Node	*nodealloc(size_t);
+extern	void	nodefree(Node *);
+extern	void	free_parse_nodes(void);
+extern	void	free_compiled_dfas(void);
 extern	Node	*exptostat(Node *);
 extern	Node	*node1(int, Node *);
 extern	Node	*node2(int, Node *, Node *);

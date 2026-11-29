@@ -98,6 +98,8 @@
 #define format bx_awk_format
 #define forstat bx_awk_forstat
 #define frame bx_awk_frame
+#define free_compiled_dfas bx_awk_free_compiled_dfas
+#define free_parse_nodes bx_awk_free_parse_nodes
 #define freeelem bx_awk_freeelem
 #define freefa bx_awk_freefa
 #define freesymtab bx_awk_freesymtab
@@ -170,6 +172,7 @@
 #define node3 bx_awk_node3
 #define node4 bx_awk_node4
 #define nodealloc bx_awk_nodealloc
+#define nodefree bx_awk_nodefree
 #define notnull bx_awk_notnull
 #define nrloc bx_awk_nrloc
 #define nullloc bx_awk_nullloc

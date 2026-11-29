@@ -271,8 +271,11 @@ int bx_awk_main(int argc, char *argv[])
 	if (errorflag == 0) {
 		compile_time = RUNNING;
 		run(winner);
-	} else
+	} else {
 		bracecheck();
+		free_parse_nodes();
+		free_compiled_dfas();
+	}
 	return(errorflag);
 }
 

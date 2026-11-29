@@ -190,6 +190,18 @@ out:
 	overflo(__func__);
 }
 
+/* Only the parser owns constant DFAs. Runtime matches use the separate cache. */
+static fa *compiled_dfas;
+
+void free_compiled_dfas(void)
+{
+	while (compiled_dfas != NULL) {
+		fa *f = compiled_dfas;
+		compiled_dfas = f->compiled_next;
+		freefa(f);
+	}
+}
+
 fa *makedfa(const char *s, bool anchor)	/* returns dfa for reg expr s */
 {
 	int i, use, nuse;
@@ -200,8 +212,12 @@ fa *makedfa(const char *s, bool anchor)	/* returns dfa for reg expr s */
 		resizesetvec(__func__);
 	}
 
-	if (compile_time != RUNNING)	/* a constant for sure */
-		return mkdfa(s, anchor);
+	if (compile_time != RUNNING) {
+		pfa = mkdfa(s, anchor);
+		pfa->compiled_next = compiled_dfas;
+		compiled_dfas = pfa;
+		return pfa;
+	}
 	for (i = 0; i < nfatab; i++)	/* is it there already? */
 		if (fatab[i]->anchor == anchor
 		  && strcmp((const char *) fatab[i]->restr, s) == 0) {
@@ -324,18 +340,18 @@ void freetr(Node *p)	/* free parse tree */
 	switch (type(p)) {
 	ELEAF
 	LEAF
-		xfree(p);
+		nodefree(p);
 		break;
 	UNARY
 	case ZERO:
 		freetr(left(p));
-		xfree(p);
+		nodefree(p);
 		break;
 	case CAT:
 	case OR:
 		freetr(left(p));
 		freetr(right(p));
-		xfree(p);
+		nodefree(p);
 		break;
 	default:	/* can't happen */
 		FATAL("can't happen: unknown type %d in freetr", type(p));
@@ -1415,7 +1431,8 @@ rescan:
 				*bp++ = c;
 			} else if (c == ']') {
 				*bp++ = 0;
-				rlxstr = (uschar *) tostring((char *) buf);
+				/* primary() consumes the class before the next relex(). */
+				rlxstr = buf;
 				if (cflag == 0)
 					return CCL;
 				else

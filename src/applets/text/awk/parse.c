@@ -29,6 +29,10 @@ THIS SOFTWARE.
 #include "awk.h"
 #include "awkgram.tab.h"
 
+/* Grammar recovery can discard a partial tree without returning its root. */
+static Node *parse_nodes;
+static Node *prev_head, *prev_tail;
+
 Node *nodealloc(size_t n)
 {
 	Node *x;
@@ -38,7 +42,35 @@ Node *nodealloc(size_t n)
 		FATAL("out of space in nodealloc");
 	x->nnext = NULL;
 	x->lineno = lineno;
+	x->alloc_link = NULL;
+	x->alloc_next = NULL;
+	if (compile_time == COMPILING) {
+		x->alloc_link = &parse_nodes;
+		x->alloc_next = parse_nodes;
+		if (parse_nodes != NULL)
+			parse_nodes->alloc_link = &x->alloc_next;
+		parse_nodes = x;
+	}
 	return(x);
+}
+
+void nodefree(Node *x)
+{
+	if (x->alloc_link != NULL) {
+		*x->alloc_link = x->alloc_next;
+		if (x->alloc_next != NULL)
+			x->alloc_next->alloc_link = x->alloc_link;
+	}
+	free(x);
+}
+
+void free_parse_nodes(void)
+{
+	extern Node *beginloc, *endloc, *arglist;
+
+	beginloc = endloc = arglist = prev_head = prev_tail = winner = NULL;
+	while (parse_nodes != NULL)
+		nodefree(parse_nodes);
 }
 
 Node *exptostat(Node *a)
@@ -215,8 +247,6 @@ Node *pa2stat(Node *a, Node *b, Node *c)	/* pat, pat {...} */
 	return(x);
 }
 
-static Node *prev_head, *prev_tail;
-
 Node *linkum(Node *a, Node *b)
 {
 	Node *c;
@@ -267,7 +297,7 @@ void defn(Cell *v, Node *vl, Node *st)	/* turn on FCN bit in definition, */
 	arglist = prev_head = prev_tail = NULL;
 	while (vl != NULL) {
 		p = vl->nnext;
-		free(vl);
+		nodefree(vl);
 		vl = p;
 	}
 }
