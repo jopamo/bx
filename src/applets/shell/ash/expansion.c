@@ -538,6 +538,7 @@ static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer
 }
 
 struct ash_tilde_prefix {
+    size_t next_part; /* Resume at length bytes into this part. */
     const char* value;
     char* owned;
     size_t value_length;
@@ -605,21 +606,45 @@ static bool ash_tilde_prefix_expand(struct ash_shell* shell, const struct ash_wo
     return true;
 }
 
-static bool ash_leading_tilde(struct ash_shell* shell, const struct ash_word* word, struct ash_tilde_prefix* prefix) {
+/* Locate the slash (or word end) before looking up the home. A quote in the
+ * first component inhibits expansion even if it follows a substitution. */
+static bool ash_bash_colon_component(const struct ash_word* word, bool mixed, size_t* end, size_t* offset) {
+    const struct ash_word_part* first = &word->parts[0];
+    if (first->kind != ASH_WORD_TEXT || first->length == 0u || first->text[0] != '~' || memchr(first->text, ':', first->length) == NULL)
+        return false;
+    for (size_t i = 0u; i < word->count; i++) {
+        const struct ash_word_part* part = &word->parts[i];
+        if (ash_word_part_is_quoted(part) || (i != 0u && !mixed))
+            return false;
+        if (part->kind != ASH_WORD_TEXT) {
+            /* Only consume complete, unquoted substitution spellings. Do not
+             * cross a separator inside a token or consume an AST placeholder. */
+            if (part->kind == ASH_WORD_PROCESS_SUBSTITUTION || part->kind == ASH_WORD_UNCLOSED_PARAMETER || part->raw_source != NULL || strpbrk(part->text, "'\"\\/") != NULL)
+                return false;
+            continue;
+        }
+        const char* slash = memchr(part->text, '/', part->length);
+        if (slash != NULL) {
+            *end = i;
+            *offset = (size_t)(slash - part->text);
+            return true;
+        }
+    }
+    *end = word->count;
+    *offset = 0u;
+    return true;
+}
+
+static bool ash_leading_tilde(struct ash_shell* shell, const struct ash_word* word, bool mixed, struct ash_tilde_prefix* prefix) {
     *prefix = (struct ash_tilde_prefix){0};
     if (word->count == 0u)
         return true;
     const struct ash_word_part* part = &word->parts[0];
-    bool word_end = word->count == 1u;
-    size_t component = 0u;
-    if (ash_shell_policy_is_bash(&shell->policy) && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part) && part->length != 0u && part->text[0] == '~') {
-        const char* slash = memchr(part->text, '/', part->length);
-        if (slash != NULL || word_end)
-            component = slash != NULL ? (size_t)(slash - part->text) : part->length;
-    }
-    if (!ash_tilde_prefix_expand(shell, part, word_end, component != 0u, prefix))
+    size_t end = 0u, offset = 0u;
+    bool component = ash_shell_policy_is_bash(&shell->policy) && ash_bash_colon_component(word, mixed, &end, &offset);
+    if (!ash_tilde_prefix_expand(shell, part, word->count == 1u, component, prefix))
         return false;
-    if (prefix->value == NULL || prefix->length >= component || part->text[prefix->length] != ':')
+    if (!component || prefix->value == NULL || prefix->length == part->length || part->text[prefix->length] != ':')
         return true;
     /* An unresolved login leaves glob characters in the original word active. */
     if (prefix->owned != NULL && prefix->length == prefix->value_length && memcmp(part->text, prefix->owned, prefix->length) == 0) {
@@ -627,17 +652,21 @@ static bool ash_leading_tilde(struct ash_shell* shell, const struct ash_word* wo
         *prefix = (struct ash_tilde_prefix){0};
         return true;
     }
-    /* Bash protects the whole literal first component, including the colon
-     * and its suffix. The next slash and remaining word still expand. */
+    /* Protect the component spelling without evaluating its embedded parts. */
     struct bx_text_buffer joined = {0};
-    bool ok = ash_expansion_append_span(shell, &joined, prefix->value, prefix->value_length) && ash_expansion_append_span(shell, &joined, part->text + prefix->length, component - prefix->length);
+    bool ok = ash_expansion_append_span(shell, &joined, prefix->value, prefix->value_length);
+    for (size_t i = 0u; ok && i < word->count && i <= end; i++) {
+        size_t begin = i == 0u ? prefix->length : 0u;
+        size_t limit = i == end ? offset : word->parts[i].length;
+        ok = ash_expansion_append_span(shell, &joined, word->parts[i].text + begin, limit - begin);
+    }
     free(prefix->owned);
     if (!ok) {
         bx_text_buffer_destroy(&joined);
         *prefix = (struct ash_tilde_prefix){0};
         return false;
     }
-    *prefix = (struct ash_tilde_prefix){.owned = joined.data, .value = joined.data, .value_length = joined.length, .length = component};
+    *prefix = (struct ash_tilde_prefix){.owned = joined.data, .value = joined.data, .value_length = joined.length, .next_part = end, .length = offset};
     return true;
 }
 
@@ -1181,6 +1210,18 @@ static const struct ash_word* ash_operand_frame_word(const struct ash_operand_fr
     return frame->borrowed != NULL ? frame->borrowed : &frame->owned;
 }
 
+/* Consume the leading tilde cursor once; only a text suffix may be partial. */
+static const struct ash_word_part* ash_operand_next_part(struct ash_operand_frame* frame, const struct ash_word* word, struct ash_word_part* suffix) {
+    const struct ash_word_part* part = &word->parts[frame->index++];
+    if (frame->tilde_length == 0u)
+        return part;
+    *suffix = *part;
+    suffix->text += frame->tilde_length;
+    suffix->length -= frame->tilde_length;
+    frame->tilde_length = 0u;
+    return suffix;
+}
+
 static bool ash_expansion_refresh_state(struct ash_shell* shell) {
     if (!ash_vars_publish_pending(shell)) {
         return ash_expansion_infrastructure_failure(shell);
@@ -1463,7 +1504,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
                 (frame->capture_index == SIZE_MAX || frames.values[frame->capture_index].action == ASH_OPERAND_ASSIGN))
                 ash_operand_start_tildes(frame, ASH_TILDE_IN_VALUE);
             struct ash_tilde_prefix prefix = {0};
-            if (!frame->colon_tildes && !ash_leading_tilde(shell, active_word, &prefix)) {
+            if (!frame->colon_tildes && !ash_leading_tilde(shell, active_word, comparison && frame->capture_index == SIZE_MAX, &prefix)) {
                 goto fail;
             }
             bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_span(shell, result_value, prefix.value, prefix.value_length)) &&
@@ -1473,6 +1514,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             if (!prefix_appended) {
                 goto fail;
             }
+            frame->index = prefix.next_part;
             frame->tilde_length = prefix.length;
             frame->entered = true;
         }
@@ -1497,8 +1539,8 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             }
             continue;
         }
-        size_t index = frame->index++;
-        const struct ash_word_part* part = &active_word->parts[index];
+        struct ash_word_part suffix;
+        const struct ash_word_part* part = ash_operand_next_part(frame, active_word, &suffix);
         if (frame->colon_tildes && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
             struct ash_assignment_output destination = assignment_output;
             if (frame->capture_index != SIZE_MAX)
@@ -1509,13 +1551,6 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             continue;
         }
         frame->tilde_position = false;
-        struct ash_word_part adjusted;
-        if (index == 0u && frame->tilde_length != 0u) {
-            adjusted = *part;
-            adjusted.text += frame->tilde_length;
-            adjusted.length -= frame->tilde_length;
-            part = &adjusted;
-        }
         bool literal_part = literal_substitutions && (part->kind == ASH_WORD_COMMAND_SUBSTITUTION || part->kind == ASH_WORD_BACKQUOTE || part->kind == ASH_WORD_ARITHMETIC);
         if (!literal_part && part->kind == ASH_WORD_ARITHMETIC) {
             if (!ash_operand_frames_push_arithmetic(shell, &frames, part)) {
@@ -2378,7 +2413,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         if (!frame->entered) {
             frame->component_start = components->count;
             struct ash_tilde_prefix prefix = {0};
-            if (!frame->colon_tildes && !ash_leading_tilde(shell, active_word, &prefix)) {
+            if (!frame->colon_tildes && !ash_leading_tilde(shell, active_word, frame->capture_index == SIZE_MAX, &prefix)) {
                 goto fail;
             }
             if (prefix.value != NULL) {
@@ -2389,6 +2424,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
                 }
             }
             bx_text_buffer_destroy(&component);
+            frame->index = prefix.next_part;
             frame->tilde_length = prefix.length;
             frame->entered = true;
         }
@@ -2438,21 +2474,14 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             bx_text_buffer_destroy(&component);
             continue;
         }
-        size_t index = frame->index++;
-        const struct ash_word_part* part = &active_word->parts[index];
+        struct ash_word_part suffix;
+        const struct ash_word_part* part = ash_operand_next_part(frame, active_word, &suffix);
         if (frame->colon_tildes && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
             if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, &assignment_output))
                 goto fail;
             continue;
         }
         frame->tilde_position = false;
-        struct ash_word_part adjusted;
-        if (index == 0u && frame->tilde_length != 0u) {
-            adjusted = *part;
-            adjusted.text += frame->tilde_length;
-            adjusted.length -= frame->tilde_length;
-            part = &adjusted;
-        }
         bool quoted = ash_word_part_is_quoted(part);
         /* A later unquoted dollar expansion carries an empty quoted list
          * out of this selected word. A literal or backquote does not. */
