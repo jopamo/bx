@@ -1179,7 +1179,7 @@ static bool ash_operand_expand_part(struct ash_shell* shell,
                                     struct ash_operand_frames* frames,
                                     const struct ash_word_part* part,
                                     bool literal,
-                                    bool assignment_scalar,
+                                    bool preserve_star_members,
                                     struct bx_text_buffer* component,
                                     int* status) {
     struct ash_operand_frame* frame = &frames->values[frames->count - 1u];
@@ -1214,10 +1214,9 @@ static bool ash_operand_expand_part(struct ash_shell* shell,
         bool split = !nested_at || !ash_operand_at_protects_members(ifs);
         return ash_expansion_components_push(shell, &owner->message, component, split, false, false);
     }
-    /* With empty IFS a selected, unquoted $* still has positional
-     * boundaries. Bash renders those boundaries as spaces in an assignment
-     * or here-string, but not for a direct or quoted $*. */
-    if (assignment_scalar && frame->operand && frame->action == ASH_OPERAND_SUBSTITUTE && !quoted && ash_parameter_is(part, '*') && (owner == NULL || owner->action == ASH_OPERAND_ASSIGN)) {
+    /* These scalar operands retain positional boundaries even with empty IFS.
+     * Private patterns, error words and quoted $* have their own rules. */
+    if (preserve_star_members && !quoted && ash_parameter_is(part, '*') && (owner == NULL || owner->action == ASH_OPERAND_ASSIGN)) {
         const char* ifs = ash_var_get(shell, "IFS");
         if (!ash_append_positionals_joined(shell, ifs != NULL && *ifs == '\0' ? " " : ifs, component))
             return false;
@@ -1402,9 +1401,11 @@ static bool ash_expand_buffers(struct ash_shell* shell,
     bool pattern_escape = false;
     bool literal_substitutions = context == ASH_EXPANSION_TRACE || (context == ASH_EXPANSION_PROMPT && !ash_shell_policy_allows_prompt_substitutions(&shell->policy));
     struct ash_operand_frames frames;
-    bool assignment_scalar = (context == ASH_EXPANSION_ASSIGNMENT || context == ASH_EXPANSION_HERE_STRING) && ash_shell_policy_is_bash(&shell->policy);
+    bool declaration = context == ASH_EXPANSION_DECLARATION;
+    bool assignment = context == ASH_EXPANSION_ASSIGNMENT || declaration;
+    bool assignment_scalar = (assignment || context == ASH_EXPANSION_HERE_STRING) && ash_shell_policy_is_bash(&shell->policy);
     bool comparison = context == ASH_EXPANSION_COMPARISON || context == ASH_EXPANSION_PATTERN || regex;
-    ash_operand_frames_init(&frames, word, context == ASH_EXPANSION_ASSIGNMENT || (comparison && ash_bash_assignment_tildes(shell, word)));
+    ash_operand_frames_init(&frames, word, assignment || (comparison && ash_bash_assignment_tildes(shell, word)));
     struct ash_assignment_output assignment_output = {.buffer = pattern != NULL ? pattern : value, .pattern_escape = pattern != NULL ? &pattern_escape : NULL, .regex = regex};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
@@ -1491,7 +1492,8 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         }
         struct bx_text_buffer component;
         bx_text_buffer_init(&component);
-        if (!ash_operand_expand_part(shell, &frames, part, literal_part, assignment_scalar, &component, substitution_status)) {
+        bool preserve_star_members = assignment_scalar && (frame->operand ? frame->action == ASH_OPERAND_SUBSTITUTE : declaration);
+        if (!ash_operand_expand_part(shell, &frames, part, literal_part, preserve_star_members, &component, substitution_status)) {
             bx_text_buffer_destroy(&component);
             goto fail;
         }

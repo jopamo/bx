@@ -23,6 +23,8 @@ enum ash_expansion_context {
     ASH_EXPANSION_REGEX,
     /* Full assignment word, with tilde positions after '=' and unquoted ':'. */
     ASH_EXPANSION_ASSIGNMENT,
+    /* Assignment operand of a resolved declaration utility. */
+    ASH_EXPANSION_DECLARATION,
 };
 
 struct ash_expanded_fields {

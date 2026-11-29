@@ -2337,7 +2337,7 @@ static enum ash_command_build_result ash_ast_simple_to_command(struct ash_shell*
         }
         if (declaration_utility && ash_word_is_assignment(&item->value.word.syntax)) {
             char* text = NULL;
-            bool expanded = ash_expand(shell, &item->value.word.syntax, ASH_EXPANSION_ASSIGNMENT, &text, &command->substitution_status);
+            bool expanded = ash_expand(shell, &item->value.word.syntax, ASH_EXPANSION_DECLARATION, &text, &command->substitution_status);
             if (!expanded || !ash_command_take_word(shell, command, &text)) {
                 free(text);
                 ash_command_destroy(command);
