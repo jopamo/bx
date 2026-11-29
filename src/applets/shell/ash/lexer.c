@@ -523,12 +523,12 @@ static int ash_word_extend_span(
     return 0;
 }
 
-static int ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote, struct ash_source_location location, const char* text, size_t length, bool joined_name) {
+static int ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote, struct ash_source_location location, const char* text, size_t length, bool joined) {
     if (length == SIZE_MAX) {
         errno = ENOMEM;
         return -1;
     }
-    if (!joined_name && memchr(text, '\\', length) == NULL) {
+    if (!joined && memchr(text, '\\', length) == NULL) {
         return ash_word_append_span(
             word,
             ASH_WORD_PARAMETER,
@@ -553,9 +553,9 @@ static int ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_
             i += 2u;
             continue;
         }
-        /* The name scanner only includes these bytes if stripping them
-         * exposes another name character. Keep the source spelling below. */
-        if (joined_name && (ch == '"' || ch == '\\')) {
+        /* The parameter scanner includes these bytes only when their
+         * removal exposes a parameter byte. Keep the source spelling below. */
+        if (joined && (ch == '"' || ch == '\\')) {
             i++;
             continue;
         }
@@ -1874,10 +1874,13 @@ scanner_error:
     return scanner_result;
 }
 
-/* In a Bash double-quoted operand, inner quote removal precedes named
- * parameter lookup. Consume a bridge only if the same name continues;
- * otherwise the operand scanner still owns the quotes and the next part. */
-static bool ash_lexer_resume_operand_name(struct ash_lexer* lexer, bool* inner_quote) {
+static bool ash_single_parameter_byte(char ch) {
+    return (ch >= '0' && ch <= '9') || (ch != '\0' && strchr("@*#?-$!", ch) != NULL);
+}
+
+/* Look through inner quotes without committing the quote state or source
+ * position unless the resulting byte belongs to this parameter. */
+static bool ash_lexer_bridge_operand_parameter(struct ash_lexer* lexer, bool* inner_quote, bool first) {
     size_t position = lexer->offset;
     bool quoted = *inner_quote;
     char ch = ash_lexer_peek_logical_at(lexer, &position);
@@ -1886,9 +1889,12 @@ static bool ash_lexer_resume_operand_name(struct ash_lexer* lexer, bool* inner_q
         position++;
         ch = ash_lexer_peek_logical_at(lexer, &position);
     }
-    if (quoted && ch == '\\' && position + 1u < lexer->length)
+    if (quoted && ch == '\\' && position + 1u < lexer->length) {
         ch = lexer->input[++position];
-    if (!ash_is_name_char((unsigned char)ch))
+        if (ch == '$')
+            return false;
+    }
+    if (!(first ? ash_is_name_start((unsigned char)ch) || ash_single_parameter_byte(ch) : ash_is_name_char((unsigned char)ch)))
         return false;
     ash_lexer_advance_count(lexer, position - lexer->offset);
     *inner_quote = quoted;
@@ -1925,10 +1931,13 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
     size_t start = lexer->offset;
     (void)ash_lexer_advance_logical(lexer);
     char ch = ash_lexer_peek_logical(lexer, 0u);
+    /* In a here-document, removing inner quotes can expose the first
+     * byte too. Ordinary quoted words have separate $"..." semantics. */
+    bool joined = operand_inner_quote != NULL && lexer->here_document_source && (ch == '"' || ch == '\\') && ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, true);
+    if (joined)
+        ch = ash_lexer_peek_logical(lexer, 0u);
     bool named = ash_is_name_start((unsigned char)ch);
-    bool special = (ch >= '0' && ch <= '9') ||
-        (ch != '\0' && strchr("@*#?-$!", ch) != NULL);
-    if (!named && !special) {
+    if (!named && !ash_single_parameter_byte(ch)) {
         return ash_word_append_span(
             word,
             ASH_WORD_TEXT,
@@ -1940,22 +1949,21 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
             ash_lexer_fail(lexer, ASH_LEXER_ERROR, location, "out of memory");
     }
 
-    bool joined_name = false;
     if (named) {
         for (;;) {
             do {
                 (void)ash_lexer_advance_logical(lexer);
                 ch = ash_lexer_peek_logical(lexer, 0u);
             } while (ash_is_name_char((unsigned char)ch));
-            if (operand_inner_quote == NULL || (ch != '"' && ch != '\\') || !ash_lexer_resume_operand_name(lexer, operand_inner_quote))
+            if (operand_inner_quote == NULL || (ch != '"' && ch != '\\') || !ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, false))
                 break;
-            joined_name = true;
+            joined = true;
         }
     }
     else {
         (void)ash_lexer_advance_logical(lexer);
     }
-    if (ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, joined_name) != 0) {
+    if (ash_word_append_parameter_span(word, quote, location, lexer->input + start, lexer->offset - start, joined) != 0) {
         return ash_lexer_fail(
             lexer,
             ASH_LEXER_ERROR,
