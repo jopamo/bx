@@ -860,6 +860,10 @@ static bool ash_expansion_components_push(struct ash_shell* shell, struct ash_ex
 
 static bool ash_split_components(struct ash_shell* shell, const struct ash_expansion_components* components, struct ash_expanded_fields* fields, struct ash_expanded_fields* patterns);
 
+/* A private pattern or diagnostic has its own word semantics even inside a
+ * heredoc. Nested assignments inherit the word context, not its destination. */
+enum ash_operand_word_context { ASH_WORD_CALLER, ASH_WORD_MESSAGE, ASH_WORD_PATTERN, ASH_WORD_NESTED };
+
 struct ash_operand_frame {
     const struct ash_word* borrowed;
     struct ash_word owned;
@@ -886,8 +890,7 @@ struct ash_operand_frame {
     size_t capture_index;
     struct bx_text_buffer capture;
     struct ash_expansion_components message;
-    /* Nested captures inherit diagnostic word semantics, not its output buffer. */
-    enum { ASH_MESSAGE_NONE, ASH_MESSAGE_OWNER, ASH_MESSAGE_NESTED } message_context;
+    enum ash_operand_word_context word_context;
     bool capture_escape;
     struct bx_text_buffer snapshot;
     bool longest;
@@ -1016,7 +1019,11 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
     }
     const struct ash_operand_frame* parent = &frames->values[frames->count - 1u];
     size_t capture_index = selection->action != ASH_OPERAND_SUBSTITUTE ? frames->count : parent->capture_index;
-    bool message_owner = selection->action == ASH_OPERAND_ERROR && selection->error_default == NULL && (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u;
+    enum ash_operand_word_context context = parent->word_context == ASH_WORD_CALLER ? ASH_WORD_CALLER : ASH_WORD_NESTED;
+    if (selection->action == ASH_OPERAND_REMOVE_PREFIX || selection->action == ASH_OPERAND_REMOVE_SUFFIX)
+        context = ASH_WORD_PATTERN;
+    else if (selection->action == ASH_OPERAND_ERROR && selection->error_default == NULL && (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u)
+        context = ASH_WORD_MESSAGE;
     frames->values[frames->count++] = (struct ash_operand_frame){
         .owned = selection->word,
         .operand = true,
@@ -1024,9 +1031,7 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
         .target_length = selection->target_length,
         .action = selection->action,
         .error_default = selection->error_default,
-        .message_context = message_owner                                 ? ASH_MESSAGE_OWNER
-                           : parent->message_context != ASH_MESSAGE_NONE ? ASH_MESSAGE_NESTED
-                                                                         : ASH_MESSAGE_NONE,
+        .word_context = context,
         .capture_index = capture_index,
         .snapshot = selection->value,
         .longest = selection->longest,
@@ -1113,7 +1118,7 @@ static bool ash_operand_capture(struct ash_shell* shell, struct ash_operand_fram
         return true;
     }
     struct ash_operand_frame* owner = &frames->values[index];
-    if (owner->message_context == ASH_MESSAGE_OWNER) {
+    if (owner->word_context == ASH_WORD_MESSAGE) {
         struct bx_text_buffer value = {0};
         bool ok = ash_expansion_append_span(shell, &value, text, length) && ash_expansion_components_push(shell, &owner->message, &value, !quoted, quoted, false);
         bx_text_buffer_destroy(&value);
@@ -1121,7 +1126,7 @@ static bool ash_operand_capture(struct ash_shell* shell, struct ash_operand_fram
     }
     if (length == 0u)
         return true;
-    if (owner->action == ASH_OPERAND_REMOVE_PREFIX || owner->action == ASH_OPERAND_REMOVE_SUFFIX) {
+    if (owner->word_context == ASH_WORD_PATTERN) {
         return ash_append_pattern_span(shell, &owner->capture, text, length, quoted, &owner->capture_escape);
     }
     return ash_expansion_append_span(shell, &owner->capture, text, length);
@@ -1176,7 +1181,7 @@ static bool ash_operand_frames_complete(struct ash_shell* shell, struct ash_oper
         return ash_operand_capture(shell, frames, completion->text, completion->length, completion->quoted);
     }
     if (frame->action == ASH_OPERAND_ERROR) {
-        if (frame->message_context == ASH_MESSAGE_OWNER) {
+        if (frame->word_context == ASH_WORD_MESSAGE) {
             struct ash_expanded_fields fields = {0};
             bool ok = ash_split_components(shell, &frame->message, &fields, NULL);
             for (size_t i = 0u; ok && i < fields.count; i++) {
@@ -1219,11 +1224,13 @@ static bool ash_operand_leading_tilde(struct ash_shell* shell, const struct ash_
         return true;
     /* In ${v:=word}, ':' can end a leading Bash tilde prefix, but does not
      * protect what follows or introduce a second prefix in the operand. */
-    if ((ordinary || frame->message_context != ASH_MESSAGE_NONE) && frame->action == ASH_OPERAND_ASSIGN && !frame->result_quoted && ash_shell_policy_is_bash(&shell->policy))
+    if ((ordinary || frame->word_context != ASH_WORD_CALLER) && frame->action == ASH_OPERAND_ASSIGN && !frame->result_quoted && ash_shell_policy_is_bash(&shell->policy))
         return ash_tilde_prefix_expand(shell, &word->parts[0], word->count == 1u, true, prefix);
-    /* An error message consumes fields too, including those emitted by a
-     * nested alternative. A private assignment has its own capture index. */
-    bool mixed = frame->capture_index == SIZE_MAX ? ordinary : frames->values[frame->capture_index].message_context == ASH_MESSAGE_OWNER;
+    bool mixed = ordinary;
+    if (frame->capture_index != SIZE_MAX) {
+        enum ash_operand_word_context destination = frames->values[frame->capture_index].word_context;
+        mixed = destination == ASH_WORD_MESSAGE || destination == ASH_WORD_PATTERN;
+    }
     return ash_leading_tilde(shell, word, mixed, prefix);
 }
 
@@ -1281,7 +1288,7 @@ static bool ash_operand_expand_part(struct ash_shell* shell,
                                     int* status) {
     struct ash_operand_frame* frame = &frames->values[frames->count - 1u];
     struct ash_operand_frame* owner = frame->capture_index == SIZE_MAX ? NULL : &frames->values[frame->capture_index];
-    bool message = owner != NULL && owner->message_context == ASH_MESSAGE_OWNER;
+    bool message = owner != NULL && owner->word_context == ASH_WORD_MESSAGE;
     bool quoted = ash_word_part_is_quoted(part);
     bool at = message && ash_parameter_is(part, '@');
     if (at && quoted) {
