@@ -529,6 +529,7 @@ static bool ash_append_pattern_span(
 struct ash_tilde_prefix {
     const char* value;
     char* owned;
+    size_t value_length;
     size_t length;
 };
 
@@ -550,32 +551,41 @@ static bool ash_tilde_prefix_expand(struct ash_shell* shell, const struct ash_wo
     }
     if (length == 1u) {
         prefix->value = ash_var_get(shell, "HOME");
-        prefix->length = prefix->value != NULL ? 1u : 0u;
-        return true;
-    }
-    if (part->text[1] == '-') {
-        return true;
-    }
-    char* name = strndup(part->text, length);
-    if (name == NULL) {
-        return ash_expansion_oom(shell);
-    }
-    prefix->owned = bx_path_expand_tilde_dup(name, NULL);
-    if (prefix->owned == NULL) {
-        int error = errno;
-        if (error == ENOMEM || error == EOVERFLOW) {
-            (void)ash_expansion_oom(shell);
+        if (prefix->value == NULL) {
+            return true;
         }
-        else {
-            ash_diag_expansion(shell, "%s: tilde lookup: %s", name, strerror(error));
-            (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
+    }
+    else {
+        if (part->text[1] == '-') {
+            return true;
+        }
+        char* name = strndup(part->text, length);
+        if (name == NULL) {
+            return ash_expansion_oom(shell);
+        }
+        prefix->owned = bx_path_expand_tilde_dup(name, NULL);
+        if (prefix->owned == NULL) {
+            int error = errno;
+            if (error == ENOMEM || error == EOVERFLOW) {
+                (void)ash_expansion_oom(shell);
+            }
+            else {
+                ash_diag_expansion(shell, "%s: tilde lookup: %s", name, strerror(error));
+                (void)ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
+            }
+            free(name);
+            return false;
         }
         free(name);
-        return false;
+        prefix->value = prefix->owned;
     }
-    free(name);
-    prefix->value = prefix->owned;
     prefix->length = length;
+    prefix->value_length = strlen(prefix->value);
+    /* Omit just the slash at the join, not leading or repeated slashes. */
+    if (ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) && length < part->length && part->text[length] == '/' && prefix->value_length != 0u &&
+        prefix->value[prefix->value_length - 1u] == '/') {
+        prefix->value_length--;
+    }
     return true;
 }
 
@@ -603,7 +613,7 @@ static bool ash_expand_assignment_text(struct ash_shell* shell, const struct ash
             if (!ash_tilde_prefix_expand(shell, &remainder, word_end, true, &prefix)) {
                 return false;
             }
-            bool appended = prefix.value == NULL || ash_expansion_append_text(shell, output, prefix.value);
+            bool appended = prefix.value == NULL || ash_expansion_append_span(shell, output, prefix.value, prefix.value_length);
             free(prefix.owned);
             if (!appended) {
                 return false;
@@ -1048,9 +1058,9 @@ static bool ash_expand_buffers(struct ash_shell* shell, const struct ash_word* w
             if (!frame->assignment && !ash_leading_tilde(shell, active_word, &prefix)) {
                 goto fail;
             }
-            bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_text(shell, result_value, prefix.value)) &&
-                                                            (result_pattern == NULL || ash_append_match_span(shell, result_pattern, prefix.value, strlen(prefix.value), true, regex)) &&
-                                                            ash_operand_capture(shell, &frames, prefix.value, strlen(prefix.value), true));
+            bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_span(shell, result_value, prefix.value, prefix.value_length)) &&
+                                                            (result_pattern == NULL || ash_append_match_span(shell, result_pattern, prefix.value, prefix.value_length, true, regex)) &&
+                                                            ash_operand_capture(shell, &frames, prefix.value, prefix.value_length, true));
             free(prefix.owned);
             if (!prefix_appended) {
                 goto fail;
@@ -1716,7 +1726,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
                 goto fail;
             }
             if (prefix.value != NULL) {
-                bool added = ash_expansion_append_text(shell, &component, prefix.value) && ash_operand_capture(shell, &frames, prefix.value, strlen(prefix.value), true);
+                bool added = ash_expansion_append_span(shell, &component, prefix.value, prefix.value_length) && ash_operand_capture(shell, &frames, prefix.value, prefix.value_length, true);
                 free(prefix.owned);
                 if (!added || (frame->capture_index == SIZE_MAX && !ash_expansion_components_push(shell, components, &component, false, true, false))) {
                     goto fail;
