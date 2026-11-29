@@ -1508,7 +1508,7 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
         }
         const char* text = component->text.data != NULL ? component->text.data : "";
         size_t length = component->text.length;
-        if (!component->split) {
+        if (!component->split || ifs_length == 0u) {
             if (length == 0u && !component->quoted) {
                 continue;
             }
