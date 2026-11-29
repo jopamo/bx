@@ -1931,6 +1931,14 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
     if (ch == '\0' && position != lexer->length)
         return ASH_LEXER_TOKEN;
     size_t prefix_end = position + (ch != '\0');
+    if (!colon && (ch == '#' || ch == '%')) {
+        size_t next = prefix_end;
+        bool next_quote = quoted;
+        if (ash_lexer_operand_parameter_byte(lexer, &next, &next_quote) == ch) {
+            prefix_end = next + 1u;
+            quoted = next_quote;
+        }
+    }
     bool operand_start_quote = quoted;
     if (ch != '\0' && strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
         enum ash_quote_kind operand_quote = ch == '#' || ch == '%' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
@@ -1948,15 +1956,15 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
                 quoted = !quoted;
                 (void)ash_lexer_advance(lexer);
             }
-            else if (ch == '\\' && operand_quote == ASH_QUOTE_DOUBLE) {
+            else if (ch == '\\') {
                 char next = ash_lexer_peek(lexer, 1u);
                 /* A brace or single quote exposed by removal can change
                  * the boundary. Leave those to the outer operand scanner. */
                 if (next == '\0' || next == '}' || next == '\'')
                     break;
-                ash_lexer_advance_count(lexer, ash_quoted_operand_escapes(quoted, next) ? 2u : 1u);
+                ash_lexer_advance_count(lexer, operand_quote == ASH_QUOTE_NONE || ash_quoted_operand_escapes(quoted, next) ? 2u : 1u);
             }
-            else if (ch == '\0' || strchr("}\"'\\`({", ch) != NULL) {
+            else if (ch == '\0' || strchr("}'`({", ch) != NULL) {
                 break;
             }
             else
@@ -2433,6 +2441,13 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
             continue;
         }
         if (ch == '\\' && (!double_quoted || ash_quoted_operand_escapes(inner_quote, ash_lexer_peek(lexer, 1u)))) {
+            /* Removing the enclosing escape exposes a pattern byte unless
+             * the escape itself survives as protection for the next byte. */
+            char next = ash_lexer_peek(lexer, 1u);
+            if (document_pattern && inner_quote && next != '\0' && !ash_quoted_operand_escapes(false, next)) {
+                (void)ash_lexer_advance(lexer);
+                continue;
+            }
             result = ash_lexer_scan_backslash(lexer, word);
         }
         else if (ch == '\'' && !double_quoted) {
