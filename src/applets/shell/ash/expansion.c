@@ -774,6 +774,7 @@ struct ash_operand_frame {
     bool value_started;
     bool tilde_position;
     bool operand;
+    bool document_at;
     bool result_quoted;
     /* Targets borrow the suspended parent word's spelling. */
     const char* target_name;
@@ -1045,11 +1046,109 @@ static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer
     return true;
 }
 
+static bool ash_parameter_is(const struct ash_word_part* part, char parameter) {
+    return part->kind == ASH_WORD_PARAMETER && ((part->length == 2u && part->text[0] == '$' && part->text[1] == parameter) ||
+                                                (part->length == 4u && part->text[0] == '$' && part->text[1] == '{' && part->text[2] == parameter && part->text[3] == '}'));
+}
+
+/* Retain only offsets into the final scalar, never pointers into a growing
+ * buffer. A later, lazily selected $@ can affect an earlier $*. */
+struct ash_document_range {
+    size_t begin;
+    size_t end;
+};
+
+struct ash_document_split {
+    struct ash_document_range* ranges;
+    size_t count;
+    size_t capacity;
+    bool active;
+};
+
+static bool ash_document_mark(struct ash_shell* shell, struct ash_document_split* split, size_t begin, size_t end) {
+    if (begin == end)
+        return true;
+    if (split->count != 0u && split->ranges[split->count - 1u].end == begin) {
+        split->ranges[split->count - 1u].end = end;
+        return true;
+    }
+    if (split->count == split->capacity) {
+        size_t capacity = split->capacity == 0u ? 4u : split->capacity * 2u;
+        if (capacity < split->capacity || capacity > SIZE_MAX / sizeof(*split->ranges))
+            return ash_expansion_oom(shell);
+        struct ash_document_range* ranges = realloc(split->ranges, capacity * sizeof(*ranges));
+        if (ranges == NULL)
+            return ash_expansion_oom(shell);
+        split->ranges = ranges;
+        split->capacity = capacity;
+    }
+    split->ranges[split->count++] = (struct ash_document_range){begin, end};
+    return true;
+}
+
+/* Bash joins the resulting fields with one space. Each separator consumes
+ * at least one original byte, so compaction needs no second body buffer. */
+static void ash_document_join(const struct ash_shell* shell, const struct ash_document_split* split, struct bx_text_buffer* body) {
+    if (!split->active || split->count == 0u)
+        return;
+    const char* ifs = ash_var_get(shell, "IFS");
+    ifs = ifs == NULL ? " \t\n" : (*ifs == '\0' ? " " : ifs);
+    size_t ifs_length = strlen(ifs);
+    size_t read = 0u, written = 0u;
+    for (size_t i = 0u; i < split->count; i++) {
+        struct ash_document_range range = split->ranges[i];
+        size_t protected = range.begin - read;
+        memmove(body->data + written, body->data + read, protected);
+        written += protected;
+        read = range.begin;
+        bool field = written != 0u, whitespace = false;
+        bool leading_whitespace = read == 0u && ash_ifs_whitespace(ifs, (unsigned char)body->data[read]);
+        mbstate_t state = {0};
+        while (read < range.end) {
+            const char* text = body->data + read;
+            size_t remaining = range.end - read;
+            size_t delimiter = ash_ifs_delimiter_length(ifs, ifs_length, text, remaining);
+            if (delimiter != 0u) {
+                if (ash_ifs_whitespace(ifs, (unsigned char)*text)) {
+                    whitespace = field;
+                }
+                else {
+                    if (!leading_whitespace)
+                        body->data[written++] = ' ';
+                    leading_whitespace = false;
+                    field = false;
+                    whitespace = false;
+                }
+                read += delimiter;
+            }
+            else {
+                if (whitespace)
+                    body->data[written++] = ' ';
+                size_t width = ash_character_width(text, remaining, &state);
+                memmove(body->data + written, text, width);
+                written += width;
+                read += width;
+                field = true;
+                leading_whitespace = false;
+                whitespace = false;
+            }
+        }
+        if (whitespace && read < body->length)
+            body->data[written++] = ' ';
+        if (!field && read == body->length && written != 0u)
+            written--;
+    }
+    size_t tail = body->length - read;
+    memmove(body->data + written, body->data + read, tail + 1u);
+    body->length = written + tail;
+}
+
 static bool ash_expand_buffers(struct ash_shell* shell,
                                const struct ash_word* word,
                                struct bx_text_buffer* value,
                                struct bx_text_buffer* pattern,
                                enum ash_expansion_context context,
+                               struct ash_document_split* document,
                                int* substitution_status) {
     if (!ash_expansion_refresh_state(shell)) {
         return false;
@@ -1080,6 +1179,14 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             frame->entered = true;
         }
         if (frame->index == active_word->count) {
+            /* Assignment words can select $@ too; private patterns and
+             * arithmetic expressions do not export their splitting context. */
+            if (document != NULL && frame->document_at && (frame->action == ASH_OPERAND_SUBSTITUTE || frame->action == ASH_OPERAND_ASSIGN)) {
+                if (frames.count == 1u)
+                    document->active = true;
+                else
+                    frames.values[frames.count - 2u].document_at = true;
+            }
             struct ash_operand_completion completion;
             bool appended = ash_operand_frames_complete(shell, &frames, &completion);
             if (appended && completion.produced && frames.values[frames.count - 1u].capture_index == SIZE_MAX) {
@@ -1142,6 +1249,12 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         bool appended = (result_value == NULL || ash_expansion_append_span(shell, result_value, component.data, component.length)) &&
                         (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex, &pattern_escape)) &&
                         ash_operand_capture(shell, &frames, component.data, component.length, ash_word_part_is_quoted(part));
+        if (document != NULL && appended) {
+            if (ash_parameter_is(part, '@'))
+                frame->document_at = true;
+            if (result_value != NULL && ash_parameter_is(part, '*'))
+                appended = ash_document_mark(shell, document, result_value->length - component.length, result_value->length);
+        }
         bx_text_buffer_destroy(&component);
         if (!appended) {
             goto fail;
@@ -1281,7 +1394,7 @@ bool ash_expand(struct ash_shell* shell, const struct ash_word* word, enum ash_e
     struct bx_text_buffer output;
     bx_text_buffer_init(&output);
     bool pattern = context == ASH_EXPANSION_PATTERN || context == ASH_EXPANSION_REGEX;
-    if (!ash_expand_buffers(shell, word, pattern ? NULL : &output, pattern ? &output : NULL, context, substitution_status)) {
+    if (!ash_expand_buffers(shell, word, pattern ? NULL : &output, pattern ? &output : NULL, context, NULL, substitution_status)) {
         bx_text_buffer_destroy(&output);
         return false;
     }
@@ -1383,7 +1496,8 @@ bool ash_expand_here_document(struct ash_shell* shell,
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, *location, body, length);
     lexer.options.lexical_locale = ash_locale_lexical(shell);
-    if (ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
+    bool bash_document = ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX);
+    if (bash_document) {
         lexer.options.flags |= ASH_LEXER_QUOTED_DOCUMENT_PARAMETERS;
     }
     struct ash_word word;
@@ -1399,7 +1513,11 @@ bool ash_expand_here_document(struct ash_shell* shell,
         }
     }
     else {
-        expanded = ash_expand_buffers(shell, &word, output, NULL, ASH_EXPANSION_WORD, substitution_status);
+        struct ash_document_split split = {0};
+        expanded = ash_expand_buffers(shell, &word, output, NULL, ASH_EXPANSION_WORD, bash_document ? &split : NULL, substitution_status);
+        if (expanded)
+            ash_document_join(shell, &split, output);
+        free(split.ranges);
     }
     ash_word_destroy(&word);
     if (!expanded) {
@@ -1720,7 +1838,7 @@ enum ash_redirection_expansion_result ash_expand_redirection(
     struct bx_text_buffer pattern_buffer;
     bx_text_buffer_init(&value_buffer);
     bx_text_buffer_init(&pattern_buffer);
-    if (!ash_expand_buffers(shell, word, &value_buffer, needs_pattern ? &pattern_buffer : NULL, ASH_EXPANSION_WORD, substitution_status)) {
+    if (!ash_expand_buffers(shell, word, &value_buffer, needs_pattern ? &pattern_buffer : NULL, ASH_EXPANSION_WORD, NULL, substitution_status)) {
         bx_text_buffer_destroy(&value_buffer);
         bx_text_buffer_destroy(&pattern_buffer);
         return ASH_REDIRECTION_EXPANSION_ERROR;
@@ -1769,18 +1887,6 @@ enum ash_redirection_expansion_result ash_expand_redirection(
     *output = matches.values[0];
     free(matches.values);
     return ASH_REDIRECTION_EXPANSION_OK;
-}
-
-static bool ash_parameter_is(
-    const struct ash_word_part* part,
-    char parameter
-) {
-    return part->kind == ASH_WORD_PARAMETER &&
-        ((part->length == 2u && part->text[0] == '$' &&
-          part->text[1] == parameter) ||
-         (part->length == 4u && part->text[0] == '$' &&
-          part->text[1] == '{' && part->text[2] == parameter &&
-          part->text[3] == '}'));
 }
 
 static bool ash_part_requires_splitting(const struct ash_word_part* part) {
