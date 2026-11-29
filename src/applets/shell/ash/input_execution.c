@@ -249,7 +249,7 @@ static int ash_input_execute_current(
 
     while (!shell->should_exit && !ash_control_pending(shell)) {
         bool awaiting_more_input = logical_input.length != 0u;
-        if (prompt && !awaiting_more_input) {
+        if (prompt && !awaiting_more_input && ash_shell_policy_runs_prompt_command(&shell->policy)) {
             const char* prompt_command = ash_var_get(
                 shell,
                 "PROMPT_COMMAND"
