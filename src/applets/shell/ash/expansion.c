@@ -2260,8 +2260,10 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
                     goto fail;
             }
             if (frames.count > 1u) {
-                frames.values[frames.count - 2u].keep_at_fields |= frame->keep_at_fields;
-                frames.values[frames.count - 2u].rejoin_at |= frame->rejoin_at;
+                struct ash_operand_frame* parent = &frames.values[frames.count - 2u];
+                parent->keep_at_fields |= frame->keep_at_fields;
+                parent->rejoin_at |= frame->rejoin_at;
+                parent->quoted_at |= frame->result_quoted && frame->quoted_at;
             }
             if (frame->trim_field_edges)
                 ash_trim_operand_field_edges(components, frame->component_start);
@@ -2333,10 +2335,13 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             if ((positionals == NULL || positionals->count == 0u) && !ash_collect_empty_list(shell, frame, components)) {
                 goto fail;
             }
-            const char* ifs = frame->operand && !quoted && ash_parameter_is(part, '@') && ash_shell_policy_is_bash(&shell->policy) ? ash_var_get(shell, "IFS") : NULL;
+            bool bash_operand_at = frame->operand && ash_parameter_is(part, '@') && ash_shell_policy_is_bash(&shell->policy);
+            const char* ifs = bash_operand_at && !quoted ? ash_var_get(shell, "IFS") : NULL;
             bool protect = quoted || ash_operand_at_protects_members(ifs);
             bool rejoin = !quoted && protect && strchr(ifs, ' ') == NULL;
-            frame->rejoin_at |= rejoin;
+            /* One quoted member is still evidence of $@ for the enclosing
+             * operand, but has no boundary of its own to preserve there. */
+            frame->rejoin_at |= rejoin || (bash_operand_at && quoted && positionals != NULL && positionals->count == 1u);
             frame->quoted_at |= quoted;
             if (protect && !rejoin && positionals != NULL && positionals->count > 1u)
                 frame->keep_at_fields = true;
