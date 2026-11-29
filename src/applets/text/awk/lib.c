@@ -39,7 +39,6 @@ extern int u8_nextlen(const char *s);
 char	EMPTY[] = { '\0' };
 FILE	*infile	= NULL;
 bool	innew;		/* true = infile has not been read by readrec */
-char	*file	= EMPTY;
 char	*record;
 int	recsize	= RECSIZE;
 char	*fields;
@@ -91,6 +90,18 @@ void makefields(int n1, int n2)		/* create $n1..$n2 inclusive */
 	}
 }
 
+static void setfilename(const char *name)
+{
+	Cell *x = lookup("FILENAME", symtab);
+	double number;
+
+	setsval(x, name);
+	if (is_number(x->sval, &number)) {
+		x->fval = number;
+		x->tval |= NUM;
+	}
+}
+
 void initgetrec(void)
 {
 	int i;
@@ -103,7 +114,7 @@ void initgetrec(void)
 			continue;
 		}
 		if (!isclvar(p)) {
-			setsval(lookup("FILENAME", symtab), p);
+			setfilename(p);
 			return;
 		}
 		setclvar(p);	/* a commandline assignment before filename */
@@ -155,9 +166,9 @@ int getrec(char **pbuf, int *pbufsize, bool isrecord)	/* get next input record *
 	saveb0 = buf[0];
 	buf[0] = 0;
 	while (argno < *ARGC || infile == stdin) {
-		DPRINTF("argno=%d, file=|%s|\n", argno, file);
+		DPRINTF("argno=%d, file=|%s|\n", argno, NN(*FILENAME));
 		if (infile == NULL) {	/* have to open a new file */
-			file = getargv(argno);
+			char *file = getargv(argno);
 			if (file == NULL || *file == '\0') {	/* deleted or zapped */
 				argno++;
 				continue;
@@ -167,7 +178,7 @@ int getrec(char **pbuf, int *pbufsize, bool isrecord)	/* get next input record *
 				argno++;
 				continue;
 			}
-			*FILENAME = file;
+			setfilename(file);
 			DPRINTF("opening file %s\n", file);
 			if (*file == '-' && *(file+1) == '\0')
 				infile = stdin;

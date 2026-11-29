@@ -100,7 +100,6 @@ void syminit(void)	/* initialize symbol table with builtin vars */
 	rlengthloc = setsymtab("RLENGTH", "", 0.0, NUM, symtab);
 	RLENGTH = &rlengthloc->fval;
 	symtabloc = setsymtab("SYMTAB", "", 0.0, ARR, symtab);
-	free(symtabloc->sval);
 	symtabloc->sval = (char *) symtab;
 }
 
@@ -114,7 +113,6 @@ void arginit(const char *name, int ac, char *const *av)	/* set up ARGV and ARGC 
 	ARGC = &setsymtab("ARGC", "", (Awkfloat) ac + 1, NUM, symtab)->fval;
 	cp = setsymtab("ARGV", "", 0.0, ARR, symtab);
 	ap = makesymtab(NSYMTAB);	/* could be (int) ARGC as well */
-	free(cp->sval);
 	cp->sval = (char *) ap;
 	for (i = 0; i <= ac; i++) {
 		const char *arg = i == 0 ? name : av[i - 1];
@@ -137,7 +135,6 @@ void envinit(char **envp)	/* set up ENVIRON variable */
 
 	cp = setsymtab("ENVIRON", "", 0.0, ARR, symtab);
 	ap = makesymtab(NSYMTAB);
-	free(cp->sval);
 	cp->sval = (char *) ap;
 	for ( ; *envp; envp++) {
 		double result;
@@ -237,7 +234,13 @@ Cell *setsymtab(const char *n, const char *s, Awkfloat f, unsigned t, Array *tp)
 	if (p == NULL)
 		FATAL("out of space for symbol table at %s", n);
 	p->nval = tostring(n);
-	p->sval = s ? tostring(s) : tostring("");
+	p->sval = NULL;
+	if (t & STR) {
+		if (s == NULL)
+			s = EMPTY;
+		/* DONTFREE callers must supply storage that outlives the cell value. */
+		p->sval = (t & DONTFREE) ? (char *) s : tostring(s);
+	}
 	p->fval = f;
 	p->tval = t;
 	p->csub = CUNK;
@@ -563,7 +566,7 @@ Cell *catstr(Cell *a, Cell *b) /* concatenate a and b */
 	// See string() in lex.c; a string "xx" is stored in the symbol
 	// table as "xx ".
 	snprintf(newbuf, l, "%s ", p);
-	c = setsymtab(newbuf, p, 0.0, CON|STR|DONTFREE, symtab);
+	c = setsymtab(newbuf, p, 0.0, CON|STR, symtab);
 	free(p);
 	free(newbuf);
 	return c;

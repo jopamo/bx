@@ -86,7 +86,6 @@
 #define fieldadr bx_awk_fieldadr
 #define fields bx_awk_fields
 #define fieldssize bx_awk_fieldssize
-#define file bx_awk_file
 #define filename bx_awk_filename
 #define files bx_awk_files
 #define first bx_awk_first

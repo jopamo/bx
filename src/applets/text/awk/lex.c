@@ -478,7 +478,7 @@ int string(void)
 	*bp = 0;
 	s = tostring(buf);
 	*bp++ = ' '; *bp++ = '\0';
-	yylval.cp = setsymtab(buf, s, 0.0, CON|STR|DONTFREE, symtab);
+	yylval.cp = setsymtab(buf, s, 0.0, CON|STR, symtab);
 	free(s);
 	RET(STRING);
 }

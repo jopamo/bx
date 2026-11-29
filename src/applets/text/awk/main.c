@@ -234,7 +234,7 @@ int bx_awk_main(int argc, char *argv[])
 		argv++;
 	}
 
-	if (CSV && (fs != NULL || lookup("FS", symtab) != NULL))
+	if (CSV && fs == NULL && lookup("FS", symtab) != NULL)
 		WARNING("danger: don't set FS when --csv is in effect");
 
 	/* argv[1] is now the first argument */
@@ -262,8 +262,11 @@ int bx_awk_main(int argc, char *argv[])
 	// other awks and with what most users expect. So comment it out.
 	setlocale(LC_NUMERIC, ""); /* back to whatever it is locally */
 #endif
-	if (fs)
-		*FS = qstring(fs, '\0');
+	if (fs) {
+		char *value = qstring(fs, '\0');
+		setsval(fsloc, value);
+		free(value);
+	}
 	DPRINTF("errorflag=%d\n", errorflag);
 	if (errorflag == 0) {
 		compile_time = RUNNING;

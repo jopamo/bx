@@ -191,7 +191,8 @@ Node *makearr(Node *p)
 		if (isfcn(cp))
 			SYNTAX( "%s is a function, not an array", cp->nval );
 		else if (!isarr(cp)) {
-			xfree(cp->sval);
+			if (freeable(cp))
+				xfree(cp->sval);
 			cp->sval = (char *) makesymtab(NSYMTAB);
 			cp->tval = ARR;
 		}
@@ -214,10 +215,11 @@ Node *pa2stat(Node *a, Node *b, Node *c)	/* pat, pat {...} */
 	return(x);
 }
 
+static Node *prev_head, *prev_tail;
+
 Node *linkum(Node *a, Node *b)
 {
 	Node *c;
-	static Node *prev_head, *prev_tail;	/* auto-init to NULL */
 
 	if (errorflag)	/* don't link things that are wrong */
 		return a;
@@ -241,25 +243,33 @@ Node *linkum(Node *a, Node *b)
 
 void defn(Cell *v, Node *vl, Node *st)	/* turn on FCN bit in definition, */
 {					/*   body of function, arglist */
+	extern Node *arglist;
 	Node *p;
 	int n;
 
 	if (isarr(v)) {
 		SYNTAX( "`%s' is an array name and a function name", v->nval );
-		return;
-	}
-	if (isarg(v->nval) != -1) {
+	} else if (isarg(v->nval) != -1) {
 		SYNTAX( "`%s' is both function name and argument name", v->nval );
-		return;
+	} else {
+		if (freeable(v))
+			xfree(v->sval);
+		v->tval = FCN;
+		v->sval = (char *) st;
+		n = 0;
+		for (p = vl; p; p = p->nnext)
+			n++;
+		v->fval = n;
+		DPRINTF("defining func %s (%d args)\n", v->nval, n);
 	}
 
-	v->tval = FCN;
-	v->sval = (char *) st;
-	n = 0;	/* count arguments */
-	for (p = vl; p; p = p->nnext)
-		n++;
-	v->fval = n;
-	DPRINTF("defining func %s (%d args)\n", v->nval, n);
+	/* The body refers to arguments by index; the list was only for parsing. */
+	arglist = prev_head = prev_tail = NULL;
+	while (vl != NULL) {
+		p = vl->nnext;
+		free(vl);
+		vl = p;
+	}
 }
 
 int isarg(const char *s)		/* is s in argument list for current function? */
