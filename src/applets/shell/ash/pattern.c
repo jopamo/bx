@@ -15,6 +15,7 @@ struct ash_pattern_compiler {
     const char* input;
     size_t length;
     size_t position;
+    size_t bracket_limit;
     struct ash_pattern_options options;
     uint32_t required_features;
 };
@@ -314,6 +315,23 @@ static int ash_pattern_compile_extglob(
     return 0;
 }
 
+/* A failed scan can still contain a ']' that closes a later bracket, e.g.
+ * the closing byte of a notation atom. Skip only past the last possible one. */
+static size_t ash_pattern_last_bracket_close(const char* input, size_t start, size_t end) {
+    while (end > start) {
+        if (input[--end] == ']') {
+            size_t close = end;
+            while (end > start && input[end - 1u] == '\\') {
+                end--;
+            }
+            if ((close - end) % 2u == 0u) {
+                return close;
+            }
+        }
+    }
+    return start;
+}
+
 static int ash_pattern_compile_sequence(
     struct ash_pattern_compiler* compiler,
     struct ash_pattern_sequence* sequence,
@@ -392,9 +410,8 @@ static int ash_pattern_compile_sequence(
             }
             continue;
         }
-        if (character == '[') {
-            compiler->position--;
-            const char* start = compiler->input + compiler->position;
+        if (character == '[' && source_offset < compiler->bracket_limit) {
+            const char* start = compiler->input + source_offset;
             const char* end = bx_glob_bracket_end(start, compiler->input + compiler->length);
             if (end != NULL) {
                 struct ash_pattern_term term = {
@@ -424,7 +441,9 @@ static int ash_pattern_compile_sequence(
                 }
                 continue;
             }
-            compiler->position++;
+            if (compiler->bracket_limit == compiler->length) {
+                compiler->bracket_limit = ash_pattern_last_bracket_close(compiler->input, source_offset, compiler->length);
+            }
         }
         if (character == '/' &&
             compiler->options.domain == ASH_PATTERN_PATHNAME) {
@@ -466,6 +485,7 @@ enum ash_pattern_compile_result ash_pattern_compile(
     struct ash_pattern_compiler compiler = {
         .input = expanded_pattern != NULL ? expanded_pattern : "",
         .length = length,
+        .bracket_limit = length,
         .options = *options,
     };
     errno = 0;
