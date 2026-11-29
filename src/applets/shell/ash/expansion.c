@@ -1053,9 +1053,16 @@ static bool ash_parameter_is(const struct ash_word_part* part, char parameter) {
 
 /* Retain only offsets into the final scalar, never pointers into a growing
  * buffer. A later, lazily selected $@ can affect an earlier $*. */
+enum ash_document_origin {
+    ASH_DOCUMENT_STAR,
+    ASH_DOCUMENT_OPERAND_TEXT,
+    ASH_DOCUMENT_OPERAND_ESCAPE,
+};
+
 struct ash_document_range {
     size_t begin;
     size_t end;
+    enum ash_document_origin origin;
 };
 
 struct ash_document_split {
@@ -1065,10 +1072,10 @@ struct ash_document_split {
     bool active;
 };
 
-static bool ash_document_mark(struct ash_shell* shell, struct ash_document_split* split, size_t begin, size_t end) {
+static bool ash_document_mark(struct ash_shell* shell, struct ash_document_split* split, size_t begin, size_t end, enum ash_document_origin origin) {
     if (begin == end)
         return true;
-    if (split->count != 0u && split->ranges[split->count - 1u].end == begin) {
+    if (split->count != 0u && split->ranges[split->count - 1u].end == begin && split->ranges[split->count - 1u].origin == origin) {
         split->ranges[split->count - 1u].end = end;
         return true;
     }
@@ -1082,7 +1089,7 @@ static bool ash_document_mark(struct ash_shell* shell, struct ash_document_split
         split->ranges = ranges;
         split->capacity = capacity;
     }
-    split->ranges[split->count++] = (struct ash_document_range){begin, end};
+    split->ranges[split->count++] = (struct ash_document_range){begin, end, origin};
     return true;
 }
 
@@ -1095,22 +1102,38 @@ static void ash_document_join(const struct ash_shell* shell, const struct ash_do
     ifs = ifs == NULL ? " \t\n" : (*ifs == '\0' ? " " : ifs);
     size_t ifs_length = strlen(ifs);
     size_t read = 0u, written = 0u;
+    bool field = false, whitespace = false, leading_whitespace = false;
     for (size_t i = 0u; i < split->count; i++) {
         struct ash_document_range range = split->ranges[i];
         size_t protected = range.begin - read;
-        memmove(body->data + written, body->data + read, protected);
-        written += protected;
+        if (protected != 0u) {
+            if (whitespace)
+                body->data[written++] = ' ';
+            memmove(body->data + written, body->data + read, protected);
+            written += protected;
+            field = true;
+            whitespace = false;
+            leading_whitespace = false;
+        }
         read = range.begin;
-        bool field = written != 0u, whitespace = false;
-        bool leading_whitespace = read == 0u && ash_ifs_whitespace(ifs, (unsigned char)body->data[read]);
+        bool after_backslash = false;
         mbstate_t state = {0};
         while (read < range.end) {
             const char* text = body->data + read;
             size_t remaining = range.end - read;
-            size_t delimiter = ash_ifs_delimiter_length(ifs, ifs_length, text, remaining);
+            /* In a selected default/alternate, ordinary source text is
+             * protected, but literal shell operators and both characters
+             * of a retained backslash pair can still delimit fields. A
+             * backslash-quoted dollar or backslash is literal data. */
+            bool raw = range.origin == ASH_DOCUMENT_OPERAND_TEXT;
+            bool exposed = range.origin == ASH_DOCUMENT_STAR || after_backslash || strchr("':=<>[~", *text) != NULL || (raw && (*text == '\\' || *text == '$'));
+            after_backslash = raw && *text == '\\' && !after_backslash;
+            size_t delimiter = exposed ? ash_ifs_delimiter_length(ifs, ifs_length, text, remaining) : 0u;
             if (delimiter != 0u) {
                 if (ash_ifs_whitespace(ifs, (unsigned char)*text)) {
                     whitespace = field;
+                    if (read == 0u)
+                        leading_whitespace = true;
                 }
                 else {
                     if (!leading_whitespace)
@@ -1133,12 +1156,12 @@ static void ash_document_join(const struct ash_shell* shell, const struct ash_do
                 whitespace = false;
             }
         }
-        if (whitespace && read < body->length)
-            body->data[written++] = ' ';
-        if (!field && read == body->length && written != 0u)
-            written--;
     }
     size_t tail = body->length - read;
+    if (whitespace && tail != 0u)
+        body->data[written++] = ' ';
+    if (!field && tail == 0u && written != 0u)
+        written--;
     memmove(body->data + written, body->data + read, tail + 1u);
     body->length = written + tail;
 }
@@ -1252,8 +1275,13 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         if (document != NULL && appended) {
             if (ash_parameter_is(part, '@'))
                 frame->document_at = true;
-            if (result_value != NULL && ash_parameter_is(part, '*'))
-                appended = ash_document_mark(shell, document, result_value->length - component.length, result_value->length);
+            if (result_value != NULL) {
+                bool literal = frame->operand && part->kind == ASH_WORD_TEXT;
+                if (literal || ash_parameter_is(part, '*')) {
+                    enum ash_document_origin origin = !literal ? ASH_DOCUMENT_STAR : part->quote == ASH_QUOTE_BACKSLASH ? ASH_DOCUMENT_OPERAND_ESCAPE : ASH_DOCUMENT_OPERAND_TEXT;
+                    appended = ash_document_mark(shell, document, result_value->length - component.length, result_value->length, origin);
+                }
+            }
         }
         bx_text_buffer_destroy(&component);
         if (!appended) {
