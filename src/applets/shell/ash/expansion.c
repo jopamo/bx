@@ -343,6 +343,12 @@ static bool ash_append_parameter_reference(struct ash_shell* shell, const char* 
         return ash_append_numbered_parameter(shell, output, name, length, true, reference->measure);
     }
     if (reference->special) {
+        if (reference->measure && (name[0] == '@' || name[0] == '*')) {
+            if (!ash_shell_policy_is_bash(&shell->policy))
+                return ash_expansion_bad_substitution(shell, input);
+            /* Bash measures the list, not its joined text. */
+            return ash_append_special(shell, '#', output, true, false);
+        }
         return ash_append_special(shell, name[0], output, true, reference->measure);
     }
     const char* value;
@@ -375,7 +381,7 @@ static bool ash_expand_parameter(struct ash_shell* shell, const struct ash_word_
             return ash_expansion_bad_substitution(shell, input);
         }
         position = reference.end;
-        if (input[position] != '}' || input[position + 1u] != '\0' || (reference.special && reference.measure && strchr("@*", input[reference.start]) != NULL)) {
+        if (input[position] != '}' || input[position + 1u] != '\0') {
             return ash_expansion_bad_substitution(shell, input);
         }
         return ash_append_parameter_reference(shell, input, &reference, output);
