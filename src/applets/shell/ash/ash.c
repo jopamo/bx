@@ -2768,81 +2768,49 @@ static int ash_execute_ast_for(
     struct ash_shell* shell,
     const struct ash_ast* node
 ) {
+    struct ash_expanded_fields fields = {0};
+    struct ash_positional_frame positionals = {0};
+    char* const* items;
+    size_t count;
     int status = 0;
-    ash_control_enter_loop(shell);
     if (node->value.for_loop.explicit_words) {
-        for (size_t i = 0u;
-             i < node->value.for_loop.word_count && !shell->should_exit &&
-                 !ash_execution_suppressed(shell);
-             i++) {
-            struct ash_expanded_fields fields;
-            if (!ash_expand_argument(
-                    shell,
-                    &node->value.for_loop.words[i].syntax,
-                    &fields,
-                    NULL
-                )) {
+        /* Finish expanding the list before assigning the first loop value. */
+        for (size_t i = 0u; i < node->value.for_loop.word_count; i++) {
+            if (shell->should_exit || ash_execution_suppressed(shell) || ash_control_pending(shell)) {
+                goto out;
+            }
+            if (!ash_expand_argument_append(shell, &node->value.for_loop.words[i].syntax, &fields)) {
                 status = 2;
-                break;
-            }
-            bool stop = false;
-            for (size_t j = 0u;
-                 j < fields.count && !shell->should_exit &&
-                     !ash_execution_suppressed(shell);
-                 j++) {
-                if (!ash_var_set(
-                        shell,
-                        node->value.for_loop.name,
-                        fields.values[j],
-                        false
-                    )) {
-                    status = 2;
-                    stop = true;
-                    break;
-                }
-                status = ash_execute_ast(
-                    shell,
-                    node->value.for_loop.body
-                );
-                if (ash_control_pending(shell)) {
-                    enum ash_loop_control control =
-                        ash_control_consume_loop(shell);
-                    if (control != ASH_LOOP_CONTROL_CONTINUE) {
-                        stop = true;
-                        break;
-                    }
-                }
-            }
-            ash_expanded_fields_destroy(&fields);
-            if (stop) {
-                break;
+                goto out;
             }
         }
+        items = fields.values;
+        count = fields.count;
     }
     else {
-        struct ash_positional_frame positionals;
         if (!ash_positional_frame_copy(&positionals, ash_scope_positionals(shell))) {
             ash_diag_oom(shell);
-            ash_control_leave_loop(shell);
-            return 2;
+            status = 2;
+            goto out;
         }
-        for (size_t i = 0u; i < positionals.count && !shell->should_exit && !ash_execution_suppressed(shell); i++) {
-            if (!ash_var_set(shell, node->value.for_loop.name, positionals.values[i], false)) {
-                status = 2;
-                break;
-            }
-            status = ash_execute_ast(shell, node->value.for_loop.body);
-            if (ash_control_pending(shell)) {
-                enum ash_loop_control control =
-                    ash_control_consume_loop(shell);
-                if (control != ASH_LOOP_CONTROL_CONTINUE) {
-                    break;
-                }
-            }
+        items = positionals.values;
+        count = positionals.count;
+    }
+    ash_control_enter_loop(shell);
+    for (size_t i = 0u; i < count && !shell->should_exit && !ash_execution_suppressed(shell) && !ash_control_pending(shell); i++) {
+        if (!ash_var_set(shell, node->value.for_loop.name, items[i], false)) {
+            status = 2;
+            break;
         }
-        ash_positional_frame_destroy(&positionals);
+        status = ash_execute_ast(shell, node->value.for_loop.body);
+        if (ash_control_pending(shell) && ash_control_consume_loop(shell) != ASH_LOOP_CONTROL_CONTINUE) {
+            break;
+        }
     }
     ash_control_leave_loop(shell);
+out:
+    ash_expanded_fields_destroy(&fields);
+    ash_positional_frame_destroy(&positionals);
     return status;
 }
 

@@ -42,6 +42,8 @@ bool ash_expand_argument(
     struct ash_expanded_fields* fields,
     int* substitution_status
 );
+/* Expand one word and append its owned fields; leave earlier fields on failure. */
+bool ash_expand_argument_append(struct ash_shell* shell, const struct ash_word* word, struct ash_expanded_fields* fields);
 
 /*
  * Expands one structured word without field splitting or pathname expansion.

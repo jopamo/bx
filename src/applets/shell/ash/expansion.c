@@ -1348,21 +1348,18 @@ void ash_expanded_fields_destroy(struct ash_expanded_fields* fields) {
     *fields = (struct ash_expanded_fields){0};
 }
 
-static bool ash_expanded_fields_reserve_one(
-    struct ash_shell* shell,
-    struct ash_expanded_fields* fields
-) {
-    if (fields->count == fields->capacity) {
-        size_t capacity = fields->capacity == 0u ?
-            4u : fields->capacity * 2u;
-        if (capacity < fields->capacity ||
-            capacity > SIZE_MAX / sizeof(*fields->values)) {
-            return ash_expansion_oom(shell);
+static bool ash_expanded_fields_reserve(struct ash_shell* shell, struct ash_expanded_fields* fields, size_t additional) {
+    const size_t maximum = SIZE_MAX / sizeof(*fields->values);
+    if (additional > maximum - fields->count) {
+        return ash_expansion_oom(shell);
+    }
+    size_t needed = fields->count + additional;
+    if (needed > fields->capacity) {
+        size_t capacity = fields->capacity == 0u ? 4u : (fields->capacity > maximum / 2u ? maximum : fields->capacity * 2u);
+        if (capacity < needed) {
+            capacity = needed;
         }
-        char** values = realloc(
-            fields->values,
-            capacity * sizeof(*values)
-        );
+        char** values = realloc(fields->values, capacity * sizeof(*values));
         if (values == NULL) {
             return ash_expansion_oom(shell);
         }
@@ -1388,7 +1385,7 @@ static bool ash_expanded_fields_push_span(
     memcpy(copy, value, length);
     copy[length] = '\0';
 
-    if (!ash_expanded_fields_reserve_one(shell, fields)) {
+    if (!ash_expanded_fields_reserve(shell, fields, 1u)) {
         free(copy);
         return false;
     }
@@ -1827,4 +1824,28 @@ fail:
     ash_expanded_fields_destroy(&patterns);
     ash_expanded_fields_destroy(fields);
     return false;
+}
+
+bool ash_expand_argument_append(struct ash_shell* shell, const struct ash_word* word, struct ash_expanded_fields* fields) {
+    struct ash_expanded_fields added;
+    if (!ash_expand_argument(shell, word, &added, NULL)) {
+        return false;
+    }
+    if (added.count == 0u) {
+        ash_expanded_fields_destroy(&added);
+        return true;
+    }
+    if (fields->count == 0u) {
+        ash_expanded_fields_destroy(fields);
+        *fields = added;
+        return true;
+    }
+    if (!ash_expanded_fields_reserve(shell, fields, added.count)) {
+        ash_expanded_fields_destroy(&added);
+        return false;
+    }
+    memcpy(fields->values + fields->count, added.values, added.count * sizeof(*added.values));
+    fields->count += added.count;
+    free(added.values);
+    return true;
 }
