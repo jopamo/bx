@@ -808,7 +808,7 @@ struct ash_operand_frame {
     size_t index;
     size_t tilde_length;
     bool entered;
-    bool assignment;
+    bool colon_tildes;
     bool value_started;
     bool tilde_position;
     bool operand;
@@ -902,9 +902,16 @@ struct ash_operand_frames {
     struct ash_operand_frame inline_values[8];
 };
 
-static void ash_operand_frames_init(struct ash_operand_frames* frames, const struct ash_word* word, bool assignment) {
+enum ash_tilde_positions { ASH_TILDE_LEADING, ASH_TILDE_AFTER_EQUALS, ASH_TILDE_IN_VALUE };
+
+static void ash_operand_frames_init(struct ash_operand_frames* frames, const struct ash_word* word, enum ash_tilde_positions positions) {
     *frames = (struct ash_operand_frames){.values = frames->inline_values, .count = 1u, .capacity = sizeof(frames->inline_values) / sizeof(frames->inline_values[0])};
-    frames->values[0] = (struct ash_operand_frame){.borrowed = word, .assignment = assignment, .capture_index = SIZE_MAX};
+    /* A here-string is already the value: '=' is ordinary text. */
+    frames->values[0] = (struct ash_operand_frame){.borrowed = word,
+                                                   .colon_tildes = positions != ASH_TILDE_LEADING,
+                                                   .value_started = positions == ASH_TILDE_IN_VALUE,
+                                                   .tilde_position = positions == ASH_TILDE_IN_VALUE,
+                                                   .capture_index = SIZE_MAX};
 }
 
 static void ash_operand_frames_pop(struct ash_operand_frames* frames) {
@@ -1405,7 +1412,12 @@ static bool ash_expand_buffers(struct ash_shell* shell,
     bool assignment = context == ASH_EXPANSION_ASSIGNMENT || declaration;
     bool assignment_scalar = (assignment || context == ASH_EXPANSION_HERE_STRING) && ash_shell_policy_is_bash(&shell->policy);
     bool comparison = context == ASH_EXPANSION_COMPARISON || context == ASH_EXPANSION_PATTERN || regex;
-    ash_operand_frames_init(&frames, word, assignment || (comparison && ash_bash_assignment_tildes(shell, word)));
+    enum ash_tilde_positions positions = ASH_TILDE_LEADING;
+    if (context == ASH_EXPANSION_HERE_STRING)
+        positions = ASH_TILDE_IN_VALUE;
+    else if (assignment || (comparison && ash_bash_assignment_tildes(shell, word)))
+        positions = ASH_TILDE_AFTER_EQUALS;
+    ash_operand_frames_init(&frames, word, positions);
     struct ash_assignment_output assignment_output = {.buffer = pattern != NULL ? pattern : value, .pattern_escape = pattern != NULL ? &pattern_escape : NULL, .regex = regex};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
@@ -1414,7 +1426,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         struct bx_text_buffer* result_pattern = frame->capture_index != SIZE_MAX ? NULL : pattern;
         if (!frame->entered) {
             struct ash_tilde_prefix prefix = {0};
-            if (!frame->assignment && !ash_leading_tilde(shell, active_word, &prefix)) {
+            if (!frame->colon_tildes && !ash_leading_tilde(shell, active_word, &prefix)) {
                 goto fail;
             }
             bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_span(shell, result_value, prefix.value, prefix.value_length)) &&
@@ -1450,7 +1462,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         }
         size_t index = frame->index++;
         const struct ash_word_part* part = &active_word->parts[index];
-        if (frame->assignment && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
+        if (frame->colon_tildes && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
             if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, &assignment_output)) {
                 goto fail;
             }
@@ -2318,7 +2330,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
     struct bx_text_buffer component = {0};
     bool positional_word = false;
     struct ash_operand_frames frames;
-    ash_operand_frames_init(&frames, word, ash_bash_assignment_tildes(shell, word));
+    ash_operand_frames_init(&frames, word, ash_bash_assignment_tildes(shell, word) ? ASH_TILDE_AFTER_EQUALS : ASH_TILDE_LEADING);
     struct ash_assignment_output assignment_output = {.components = components};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
@@ -2326,7 +2338,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         if (!frame->entered) {
             frame->component_start = components->count;
             struct ash_tilde_prefix prefix = {0};
-            if (!frame->assignment && !ash_leading_tilde(shell, active_word, &prefix)) {
+            if (!frame->colon_tildes && !ash_leading_tilde(shell, active_word, &prefix)) {
                 goto fail;
             }
             if (prefix.value != NULL) {
@@ -2388,7 +2400,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         }
         size_t index = frame->index++;
         const struct ash_word_part* part = &active_word->parts[index];
-        if (frame->assignment && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
+        if (frame->colon_tildes && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
             if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, &assignment_output))
                 goto fail;
             continue;
