@@ -521,6 +521,14 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
                 }
                 else {
                     operators.count--;
+                    if (bash) {
+                        struct ash_arithmetic_entry* grouped = &values.entries[values.count - 1u];
+                        if (!suppressed) {
+                            error = ash_arithmetic_resolve(shell, grouped, diagnostic);
+                        }
+                        /* A parenthesized Bash expression yields a value, not an assignment target. */
+                        grouped->name = NULL;
+                    }
                 }
             }
             position++;
@@ -574,6 +582,9 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
             error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, diagnostic);
         }
         bool logical = operator == ARITH_LOGICAL_OR || operator == ARITH_LOGICAL_AND;
+        if (error == NULL && bash && ash_arithmetic_assignment(operator) && values.entries[values.count - 1u].name == NULL) {
+            error = "invalid assignment target";
+        }
         /* Bash reads the left value before RHS writes, except for plain '='. */
         if (error == NULL && !suppressed && (logical || (bash && operator != ARITH_ASSIGN))) {
             error = ash_arithmetic_resolve(shell, &values.entries[values.count - 1u], diagnostic);
