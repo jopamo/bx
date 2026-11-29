@@ -483,8 +483,12 @@ static char* bx_path_try_dup(const char* text) {
 }
 
 static const char* bx_path_current_user_home(bool* lookup_failed) {
-    errno = 0;
-    struct passwd* entry = getpwuid(getuid());
+    uid_t uid = getuid();
+    struct passwd* entry;
+    do {
+        errno = 0;
+        entry = getpwuid(uid);
+    } while (entry == NULL && errno == EINTR);
     *lookup_failed = entry == NULL && errno != 0;
     return entry != NULL ? entry->pw_dir : NULL;
 }

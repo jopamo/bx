@@ -546,14 +546,14 @@ static bool ash_tilde_prefix_expand(struct ash_shell* shell, const struct ash_wo
     }
     if (length == 1u) {
         prefix->value = ash_var_get(shell, "HOME");
-        if (prefix->value == NULL) {
+        if (prefix->value == NULL && !ash_shell_policy_is_bash(&shell->policy)) {
             return true;
         }
     }
-    else {
-        if (part->text[1] == '-') {
-            return true;
-        }
+    else if (part->text[1] == '-') {
+        return true;
+    }
+    if (prefix->value == NULL) {
         char* name = strndup(part->text, length);
         if (name == NULL) {
             return ash_expansion_oom(shell);
