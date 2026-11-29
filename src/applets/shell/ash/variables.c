@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -687,6 +688,21 @@ void ash_var_list_destroy(struct ash_var** variables) {
     assert(ash_var_list_invariants(*variables));
 }
 
+static bool ash_pwd_inherited_spelling_valid(const char* path) {
+    if (strnlen(path, PATH_MAX) == PATH_MAX) {
+        return false;
+    }
+    while (*path != '\0') {
+        path += strspn(path, "/");
+        size_t length = strcspn(path, "/");
+        if ((length == 1u && path[0] == '.') || (length == 2u && path[0] == '.' && path[1] == '.')) {
+            return false;
+        }
+        path += length;
+    }
+    return true;
+}
+
 bool ash_import_environment(struct ash_shell* shell) {
     for (char** envp = environ; envp != NULL && *envp != NULL; envp++) {
         const char* entry = *envp;
@@ -726,15 +742,12 @@ bool ash_import_environment(struct ash_shell* shell) {
 
     char* cwd = getcwd(NULL, 0);
     if (cwd != NULL) {
+        bool posix = ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX);
         const char* inherited_pwd = ash_var_get(shell, "PWD");
         struct stat cwd_stat;
         struct stat pwd_stat;
-        bool valid_pwd = inherited_pwd != NULL &&
-            inherited_pwd[0] == '/' &&
-            stat(".", &cwd_stat) == 0 &&
-            stat(inherited_pwd, &pwd_stat) == 0 &&
-            cwd_stat.st_dev == pwd_stat.st_dev &&
-            cwd_stat.st_ino == pwd_stat.st_ino;
+        bool valid_pwd = inherited_pwd != NULL && inherited_pwd[0] == '/' && (!posix || ash_pwd_inherited_spelling_valid(inherited_pwd)) && stat(".", &cwd_stat) == 0 &&
+                         stat(inherited_pwd, &pwd_stat) == 0 && cwd_stat.st_dev == pwd_stat.st_dev && cwd_stat.st_ino == pwd_stat.st_ino;
         char* normalized_pwd = valid_pwd ? bx_path_normalize_directory_dup(inherited_pwd) : NULL;
         if (valid_pwd && normalized_pwd == NULL && errno == ENOMEM) {
             ash_vars_oom(shell);
@@ -763,7 +776,8 @@ bool ash_import_environment(struct ash_shell* shell) {
             free(cwd);
             return false;
         }
-        if ((!valid_pwd || ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) && !ash_var_set(shell, "PWD", logical, true)) {
+        /* Retain the imported spelling; the directory tracker can normalize it. */
+        if (!valid_pwd && !ash_var_set(shell, "PWD", cwd, true)) {
             free(normalized_pwd);
             free(cwd);
             return false;
