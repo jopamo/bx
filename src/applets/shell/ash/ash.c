@@ -2008,11 +2008,15 @@ static bool ash_command_substitute(
     while (true) {
         ssize_t count = read(pipe_fds[0], chunk, sizeof(chunk));
         if (count > 0) {
-            size_t text_length = 0u;
+            size_t text_length = (size_t)count;
             /* SC-unspecified NUL output is discarded before string expansion. */
-            for (size_t i = 0u; i < (size_t)count; i++) {
-                if (chunk[i] != '\0') {
-                    chunk[text_length++] = chunk[i];
+            const char* nul = memchr(chunk, '\0', text_length);
+            if (nul != NULL) {
+                text_length = (size_t)(nul - chunk);
+                for (size_t i = text_length + 1u; i < (size_t)count; i++) {
+                    if (chunk[i] != '\0') {
+                        chunk[text_length++] = chunk[i];
+                    }
                 }
             }
             if (!bx_text_buffer_append_span(
