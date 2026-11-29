@@ -1802,12 +1802,20 @@ struct ash_command_child_context {
     char** assignment_values;
 };
 
+static bool ash_bash_child_redirections(const struct ash_shell* shell) {
+    return ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX);
+}
+
+static void ash_detach_for_redirections(struct ash_shell* shell, size_t count) {
+    bool top_level_setup = count != 0u && !shell->forked_execution && ash_bash_child_redirections(shell);
+    ash_shell_context_detach_after_fork(shell);
+    if (top_level_setup)
+        shell->forked_execution = ASH_PROCESS_TOP_LEVEL_SETUP;
+}
+
 static int ash_command_child_main(void* user_data) {
     struct ash_command_child_context* context = user_data;
-    bool top_level_redirections = !context->shell->forked_execution && context->command->redir_count != 0u;
-    ash_shell_context_detach_after_fork(context->shell);
-    if (top_level_redirections)
-        context->shell->forked_execution = ASH_PROCESS_TOP_LEVEL_UTILITY;
+    ash_detach_for_redirections(context->shell, context->command->redir_count);
     int status = ash_execute_in_child(context->shell, context->command, &context->resolution, &context->applet_plan, context->assignment_values);
     return ash_finish_execution(context->shell, status);
 }
@@ -1888,7 +1896,7 @@ static int ash_execute_single_command_forked(
     struct ash_command prepared = *command;
     /* Default Bash prepares prefixes and traces in the caller, then expands
      * redirections in the utility child. POSIX setup stays caller-owned. */
-    bool prepare_redirections = command->redir_count != 0u && (!ash_shell_policy_is_bash(&shell->policy) || ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX));
+    bool prepare_redirections = command->redir_count != 0u && !ash_bash_child_redirections(shell);
     if (prepare_redirections) {
         if (ash_redirection_transaction_apply(shell, command, &saved) != 0) {
             return 1;
@@ -2484,7 +2492,7 @@ static void ash_enter_subshell_body(struct ash_shell* shell) {
 
 static int ash_subshell_child_main(void* user_data) {
     struct ash_subshell_child_context* context = user_data;
-    ash_shell_context_detach_after_fork(context->shell);
+    ash_detach_for_redirections(context->shell, context->node->trailing_redirection_count);
     struct ash_command redirections;
     enum ash_command_build_result build =
         ash_ast_trailing_redirections_to_command(
@@ -2493,7 +2501,7 @@ static int ash_subshell_child_main(void* user_data) {
             &redirections
         );
     if (build != ASH_COMMAND_BUILD_OK) {
-        return ash_command_build_status(build);
+        return ash_finish_execution(context->shell, ash_command_build_status(build));
     }
     struct ash_redirection_transaction saved;
     ash_redirection_transaction_init(&saved);
@@ -2503,9 +2511,10 @@ static int ash_subshell_child_main(void* user_data) {
             &saved
         ) != 0) {
         ash_command_destroy(&redirections);
-        return 1;
+        return ash_finish_execution(context->shell, 1);
     }
     ash_command_destroy(&redirections);
+    context->shell->forked_execution = ASH_PROCESS_FORKED_SHELL;
     ash_enter_subshell_body(context->shell);
     int status = ash_execute_ast(
         context->shell,

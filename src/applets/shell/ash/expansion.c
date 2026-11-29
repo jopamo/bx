@@ -28,8 +28,8 @@ static bool ash_expansion_fail(struct ash_shell* shell, bool terminate_context) 
     bool errexit = ash_shell_diagnostic_errexit(shell);
     if (shell->forked_execution || terminate_context || errexit) {
         shell->should_exit = true;
-        /* Utility setup is isolated, but a fatal top-level diagnostic still
-         * has the caller's status. Inside a subshell the same error is 1. */
+        /* Top-level redirection setup is isolated, but its diagnostic still
+         * has the caller's status. Inside a subshell body the same error is 1. */
         shell->requested_exit_status = terminate_context && !errexit && shell->forked_execution != ASH_PROCESS_FORKED_SHELL ? 127 : 1;
     }
     else {
