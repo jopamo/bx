@@ -2691,15 +2691,12 @@ static int ash_execute_ast_pipeline_forked(
     return status;
 }
 
-static int ash_execute_ast_pipeline(
-    struct ash_shell* shell,
-    const struct ash_ast* node
-) {
+static int ash_execute_ast_pipeline(struct ash_shell* shell, const struct ash_ast* node, bool fork_root) {
     bool saved = shell->errexit_suppressed;
     shell->errexit_suppressed = saved || node->value.pipeline.negated;
     int status;
     if (node->value.pipeline.count == 1u) {
-        status = ash_execute_ast(shell, node->value.pipeline.commands[0]);
+        status = ash_execute_ast_context(shell, node->value.pipeline.commands[0], fork_root);
     }
     else {
         status = ash_execute_ast_pipeline_forked(shell, node);
@@ -2722,10 +2719,11 @@ static bool ash_execution_suppressed(const struct ash_shell* shell) {
     );
 }
 
-static int ash_execute_ast_and_or(
-    struct ash_shell* shell,
-    const struct ash_ast* node
-) {
+static int ash_execute_ast_and_or(struct ash_shell* shell, const struct ash_ast* node, bool fork_root) {
+    /* A singleton is only a parser wrapper; the job's command owns setup.
+     * A background &&/|| list instead executes its operands inside its body. */
+    if (fork_root && node->value.and_or.count > 1u)
+        ash_enter_subshell_body(shell);
     int status = shell->last_status;
     for (size_t i = 0u;
          i < node->value.and_or.count && !ash_execution_suppressed(shell);
@@ -2738,7 +2736,8 @@ static int ash_execute_ast_and_or(
                 continue;
             }
         }
-        status = ash_execute_ast_ignoring_errexit(shell, node->value.and_or.pipelines[i], i + 1u < node->value.and_or.count);
+        const struct ash_ast* pipeline = node->value.and_or.pipelines[i];
+        status = fork_root && node->value.and_or.count == 1u ? ash_execute_ast_context(shell, pipeline, true) : ash_execute_ast_ignoring_errexit(shell, pipeline, i + 1u < node->value.and_or.count);
         ash_control_publish_status(shell, status);
         if (shell->should_exit || ash_control_pending(shell)) {
             break;
@@ -2770,7 +2769,7 @@ static int ash_async_child_main(void* user_data) {
         }
     }
     context->shell->should_exit = false;
-    int status = ash_execute_ast(context->shell, context->command);
+    int status = ash_execute_ast_context(context->shell, context->command, true);
     return ash_finish_execution(context->shell, status);
 }
 
@@ -3164,10 +3163,10 @@ static int ash_execute_ast_context(struct ash_shell* shell, const struct ash_ast
             status = ash_execute_ast_list(shell, node);
             break;
         case ASH_AST_AND_OR:
-            status = ash_execute_ast_and_or(shell, node);
+            status = ash_execute_ast_and_or(shell, node, fork_root);
             break;
         case ASH_AST_PIPELINE:
-            status = ash_execute_ast_pipeline(shell, node);
+            status = ash_execute_ast_pipeline(shell, node, fork_root);
             break;
         case ASH_AST_SUBSHELL:
             status = ash_errexit_status(shell, ash_execute_ast_subshell(shell, node));

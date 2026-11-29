@@ -25,7 +25,7 @@ enum ash_input_stream_ownership {
 struct ash_input_source {
     enum ash_input_kind kind;
     enum ash_input_transport transport;
-    /* Set in the forked copy on entry to a subshell or compound stage body.
+    /* Set in the forked copy on entry to a subshell or compound job body.
      * Utility setup inherits it; eval, source and command substitution do not. */
     bool subshell_body;
     /* Borrowed from the context-owned interned source-name pool. */
