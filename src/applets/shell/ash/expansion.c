@@ -25,7 +25,9 @@
 #include "lib/text_buffer.h"
 
 static bool ash_expansion_errexit(const struct ash_shell* shell) {
-    return (shell->options & ASH_SHELL_OPTION_ERREXIT) != 0u && !shell->errexit_diagnostics_suppressed;
+    /* POSIX guards suppress -e, not the independent expansion error rule. */
+    bool suppressed = ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) ? shell->errexit_suppressed : shell->errexit_diagnostics_suppressed;
+    return (shell->options & ASH_SHELL_OPTION_ERREXIT) != 0u && !suppressed;
 }
 
 static bool ash_expansion_fail(struct ash_shell* shell, bool terminate_context) {
