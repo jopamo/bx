@@ -2477,6 +2477,11 @@ struct ash_subshell_child_context {
     const struct ash_ast* node;
 };
 
+static void ash_enter_subshell_body(struct ash_shell* shell) {
+    if (shell->input_stack != NULL)
+        shell->input_stack->subshell_body = true;
+}
+
 static int ash_subshell_child_main(void* user_data) {
     struct ash_subshell_child_context* context = user_data;
     ash_shell_context_detach_after_fork(context->shell);
@@ -2501,8 +2506,7 @@ static int ash_subshell_child_main(void* user_data) {
         return 1;
     }
     ash_command_destroy(&redirections);
-    if (context->shell->input_stack != NULL)
-        context->shell->input_stack->subshell_body = true;
+    ash_enter_subshell_body(context->shell);
     int status = ash_execute_ast(
         context->shell,
         context->node->value.group.body
@@ -2511,28 +2515,28 @@ static int ash_subshell_child_main(void* user_data) {
     return ash_finish_execution(context->shell, status);
 }
 
-static int ash_execute_ast_compound(struct ash_shell* shell, const struct ash_ast* node, int (*body)(struct ash_shell*, const struct ash_ast*)) {
-    if (node->trailing_redirection_count == 0u) {
-        return body(shell, node);
-    }
-    struct ash_command redirections;
-    enum ash_command_build_result build = ash_ast_trailing_redirections_to_command(shell, node, &redirections);
-    if (build != ASH_COMMAND_BUILD_OK) {
-        return ash_errexit_status(shell, ash_command_build_status(build));
-    }
+static int ash_execute_ast_compound(struct ash_shell* shell, const struct ash_ast* node, bool fork_root, int (*body)(struct ash_shell*, const struct ash_ast*)) {
     struct ash_redirection_transaction saved;
-    ash_redirection_transaction_init(&saved);
-    if (ash_redirection_transaction_apply(
-            shell,
-            &redirections,
-            &saved
-        ) != 0) {
+    bool redirected = node->trailing_redirection_count != 0u;
+    if (redirected) {
+        struct ash_command redirections;
+        enum ash_command_build_result build = ash_ast_trailing_redirections_to_command(shell, node, &redirections);
+        if (build != ASH_COMMAND_BUILD_OK) {
+            return ash_errexit_status(shell, ash_command_build_status(build));
+        }
+        ash_redirection_transaction_init(&saved);
+        if (ash_redirection_transaction_apply(shell, &redirections, &saved) != 0) {
+            ash_command_destroy(&redirections);
+            return ash_errexit_status(shell, 1);
+        }
         ash_command_destroy(&redirections);
-        return ash_errexit_status(shell, 1);
+        shell->exit_trap_defer_depth++;
     }
-    ash_command_destroy(&redirections);
-    shell->exit_trap_defer_depth++;
+    if (fork_root)
+        ash_enter_subshell_body(shell);
     int status = body(shell, node);
+    if (!redirected)
+        return status;
     status = ash_redirection_transaction_rollback(shell, &saved) == 0 ? status : ash_errexit_status(shell, 1);
     shell->exit_trap_defer_depth--;
     return shell->should_exit ? ash_finish_execution(shell, status) : status;
@@ -2542,16 +2546,12 @@ static int ash_execute_ast_group_body(struct ash_shell* shell, const struct ash_
     return ash_execute_ast(shell, node->value.group.body);
 }
 
-static int ash_execute_ast_group(struct ash_shell* shell, const struct ash_ast* node, bool subshell) {
-    if (subshell) {
-        struct ash_subshell_child_context context = {
-            .shell = shell,
-            .node = node,
-        };
-        return ash_run_foreground_child(shell, ASH_JOB_FOREGROUND_COMMAND, ASH_PROCESS_SUBSHELL, ash_subshell_child_main, &context, NULL);
-    }
-    return ash_execute_ast_compound(shell, node, ash_execute_ast_group_body);
+static int ash_execute_ast_subshell(struct ash_shell* shell, const struct ash_ast* node) {
+    struct ash_subshell_child_context context = {.shell = shell, .node = node};
+    return ash_run_foreground_child(shell, ASH_JOB_FOREGROUND_COMMAND, ASH_PROCESS_SUBSHELL, ash_subshell_child_main, &context, NULL);
 }
+
+static int ash_execute_ast_context(struct ash_shell* shell, const struct ash_ast* node, bool fork_root);
 
 struct ash_pipeline_child_context {
     struct ash_shell* shell;
@@ -2593,7 +2593,7 @@ static int ash_pipeline_child_main(void* user_data) {
     context->shell->should_exit = false;
     /* The pipeline stage inherits the enclosing function frames and scopes. */
     context->shell->control = (struct ash_control_state){.function_depth = context->shell->control.function_depth};
-    int status = ash_execute_ast(context->shell, context->command);
+    int status = ash_execute_ast_context(context->shell, context->command, true);
     return ash_finish_execution(context->shell, status);
 }
 
@@ -3128,7 +3128,7 @@ static int ash_execute_ast_function(
     ) ? 0 : 2;
 }
 
-int ash_execute_ast(struct ash_shell* shell, const struct ash_ast* node) {
+static int ash_execute_ast_context(struct ash_shell* shell, const struct ash_ast* node, bool fork_root) {
     ash_shell_context_assert_invariants(shell);
     (void)ash_dispatch_signal_traps(shell, shell->last_status);
     if (shell->should_exit) {
@@ -3161,29 +3161,29 @@ int ash_execute_ast(struct ash_shell* shell, const struct ash_ast* node) {
             status = ash_execute_ast_pipeline(shell, node);
             break;
         case ASH_AST_SUBSHELL:
-            status = ash_errexit_status(shell, ash_execute_ast_group(shell, node, true));
+            status = ash_errexit_status(shell, ash_execute_ast_subshell(shell, node));
             break;
         case ASH_AST_BRACE_GROUP:
-            status = ash_execute_ast_group(shell, node, false);
+            status = ash_execute_ast_compound(shell, node, fork_root, ash_execute_ast_group_body);
             break;
         case ASH_AST_IF:
-            status = ash_execute_ast_compound(shell, node, ash_execute_ast_if);
+            status = ash_execute_ast_compound(shell, node, fork_root, ash_execute_ast_if);
             break;
         case ASH_AST_WHILE:
         case ASH_AST_UNTIL:
-            status = ash_execute_ast_compound(shell, node, ash_execute_ast_loop);
+            status = ash_execute_ast_compound(shell, node, fork_root, ash_execute_ast_loop);
             break;
         case ASH_AST_FOR:
-            status = ash_execute_ast_compound(shell, node, ash_execute_ast_for);
+            status = ash_execute_ast_compound(shell, node, fork_root, ash_execute_ast_for);
             break;
         case ASH_AST_CASE:
-            status = ash_execute_ast_compound(shell, node, ash_execute_ast_case_body);
+            status = ash_execute_ast_compound(shell, node, fork_root, ash_execute_ast_case_body);
             break;
         case ASH_AST_FUNCTION:
             status = ash_execute_ast_function(shell, node);
             break;
         case ASH_AST_CONDITIONAL_COMMAND:
-            status = ash_errexit_status(shell, ash_execute_ast_compound(shell, node, ash_execute_ast_conditional));
+            status = ash_errexit_status(shell, ash_execute_ast_compound(shell, node, fork_root, ash_execute_ast_conditional));
             break;
         case ASH_AST_ARITHMETIC_COMMAND:
         case ASH_AST_C_STYLE_FOR:
@@ -3199,6 +3199,10 @@ int ash_execute_ast(struct ash_shell* shell, const struct ash_ast* node) {
     ash_shell_context_assert_invariants(shell);
     return shell->should_exit ? shell->requested_exit_status :
         ash_control_unit_discarded(shell) ? shell->control.status : status;
+}
+
+int ash_execute_ast(struct ash_shell* shell, const struct ash_ast* node) {
+    return ash_execute_ast_context(shell, node, false);
 }
 
 static void ash_print_usage(FILE* stream, const char* progname) {
