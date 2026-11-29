@@ -1905,8 +1905,9 @@ static bool ash_lexer_bridge_operand_parameter(struct ash_lexer* lexer, bool* in
     return true;
 }
 
-/* A brace exposed by quote removal can enclose a simple reference. Do
- * not consume an operator word here: it needs its own quote context. */
+/* Identify a complete reference without expanding its operator word.
+ * Only take a flat word here: quotes and nested constructs can change
+ * which closing brace belongs to the reference. */
 static bool ash_lexer_bridge_braced_reference(struct ash_lexer* lexer, bool* inner_quote) {
     size_t position = lexer->offset;
     bool quoted = *inner_quote;
@@ -1928,6 +1929,19 @@ static bool ash_lexer_bridge_braced_reference(struct ash_lexer* lexer, bool* inn
         position++;
         ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
     }
+    bool colon = ch == ':';
+    if (colon) {
+        position++;
+        ch = ash_lexer_operand_parameter_byte(lexer, &position, &quoted);
+    }
+    if (ch != '\0' && strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
+        do {
+            position++;
+            ch = ash_lexer_peek_logical_at(lexer, &position);
+        } while (ch != '\0' && strchr("}\"'\\`({", ch) == NULL);
+    }
+    else if (colon)
+        return false;
     if (ch != '}')
         return false;
     ash_lexer_advance_count(lexer, position + 1u - lexer->offset);
@@ -1998,6 +2012,11 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
             location,
             "out of memory"
         );
+    }
+    if (document_bridge && joined) {
+        struct ash_word_part* part = &word->parts[word->count - 1u];
+        part->here_document_source = lexer->here_document_source;
+        part->here_document_strip_tabs = lexer->here_document_strip_tabs;
     }
     return ASH_LEXER_TOKEN;
 }

@@ -1353,6 +1353,11 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
         if (source[position] == '\\' && source[position + 1u] == '\n') {
             position += 2u;
         }
+        else if (source[position] == '"' || source[position] == '\\') {
+            /* The parsed reference and operator contain no quoting bytes.
+             * A document operand may have joined them across inner quotes. */
+            position++;
+        }
         else {
             position++;
             logical++;
