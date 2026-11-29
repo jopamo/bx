@@ -2149,6 +2149,12 @@ static bool ash_collect_empty_list(struct ash_shell* shell, const struct ash_ope
     return frame->capture_index != SIZE_MAX || !frame->result_quoted || !ash_shell_policy_is_bash(&shell->policy) || ash_expansion_components_push(shell, components, &empty, false, true, false);
 }
 
+/* An empty quoted list in an unquoted alternative has no fields to pass
+ * to the outer word. A quoted result or a direct list still counts. */
+static bool ash_positional_reaches_word(const struct ash_operand_frame* frame, bool quoted, bool has_members) {
+    return !frame->operand || !quoted || frame->result_quoted || has_members;
+}
+
 static bool ash_positional_emits_fields(struct ash_shell* shell, struct ash_operand_frame* frame, const struct ash_word_part* part) {
     if (ash_parameter_is(part, '@'))
         return true;
@@ -2269,6 +2275,7 @@ static bool ash_rejoin_operand(struct ash_shell* shell, struct ash_expansion_com
 
 static bool ash_collect_components(struct ash_shell* shell, const struct ash_word* word, struct ash_expansion_components* components, int* substitution_status) {
     struct bx_text_buffer component = {0};
+    bool positional_word = false;
     struct ash_operand_frames frames;
     ash_operand_frames_init(&frames, word, ash_bash_assignment_tildes(shell, word));
     struct ash_assignment_output assignment_output = {.components = components};
@@ -2352,6 +2359,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             goto fail;
         }
         if (selection.kind == ASH_PARAMETER_NO_FIELDS) {
+            positional_word |= frame->capture_index == SIZE_MAX && ash_positional_reaches_word(frame, quoted, false);
             if (!ash_collect_empty_list(shell, frame, components)) {
                 goto fail;
             }
@@ -2380,7 +2388,9 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             if ((positionals == NULL || positionals->count == 0u) && !ash_collect_empty_list(shell, frame, components)) {
                 goto fail;
             }
-            bool bash_operand_at = frame->operand && ash_parameter_is(part, '@') && ash_shell_policy_is_bash(&shell->policy);
+            bool bash_list = ash_shell_policy_is_bash(&shell->policy);
+            positional_word |= bash_list && ash_positional_reaches_word(frame, quoted, positionals != NULL && positionals->count != 0u);
+            bool bash_operand_at = bash_list && frame->operand && ash_parameter_is(part, '@');
             const char* ifs = bash_operand_at && !quoted ? ash_var_get(shell, "IFS") : NULL;
             bool protect = quoted || ash_operand_at_protects_members(ifs);
             bool rejoin = !quoted && protect && strchr(ifs, ' ') == NULL;
@@ -2404,6 +2414,8 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         }
         bx_text_buffer_destroy(&component);
     }
+    if (positional_word && components->count != 0u)
+        components->values[0].opening_operand_end = components->count;
     ash_operand_frames_destroy(&frames);
     return true;
 fail:
