@@ -1962,7 +1962,7 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
     bool operand_start_quote = quoted;
     bool escaped_brace = false;
     if (ch != '\0' && strchr(colon ? "-+=?" : "-+=?#%", ch) != NULL) {
-        enum ash_quote_kind operand_quote = ch == '#' || ch == '%' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
+        enum ash_quote_kind operand_quote = ch == '#' || ch == '%' || ch == '?' ? ASH_QUOTE_NONE : ASH_QUOTE_DOUBLE;
         ash_lexer_advance_count(lexer, prefix_end - lexer->offset);
         /* The enclosing word removes quotes before the exposed reference is
          * matched. Its quote state is independent of delimiters in that
@@ -2473,7 +2473,7 @@ static enum ash_lexer_result ash_lexer_scan_backslash(
         );
 }
 
-static bool ash_document_pattern_text_boundary(const struct ash_lexer* lexer, bool inner_quote, bool raw) {
+static bool ash_document_operand_text_boundary(const struct ash_lexer* lexer, bool inner_quote, bool raw) {
     char ch = ash_lexer_peek(lexer, 0u);
     if (raw && ch == '"')
         return true;
@@ -2484,9 +2484,9 @@ static bool ash_document_pattern_text_boundary(const struct ash_lexer* lexer, bo
     return ash_lexer_at_end(lexer) || (ch != '\0' && strchr("'$`", ch) != NULL);
 }
 
-/* Keep a logical pattern literal together across physical quote removal.
+/* Keep a logical operand literal together across physical quote removal.
  * Only an exposed single-quoted span protects its bytes from expansion. */
-static enum ash_lexer_result ash_lexer_scan_document_pattern_text(struct ash_lexer* lexer, struct ash_word* word, bool* inner_quote, size_t* raw_end, bool single) {
+static enum ash_lexer_result ash_lexer_scan_document_operand_text(struct ash_lexer* lexer, struct ash_word* word, bool* inner_quote, size_t* raw_end, bool single) {
     struct ash_source_location location = ash_lexer_current_location(lexer);
     size_t start = lexer->offset;
     size_t parts = word->count;
@@ -2515,7 +2515,7 @@ static enum ash_lexer_result ash_lexer_scan_document_pattern_text(struct ash_lex
                 raw = true;
             }
         }
-        else if (ash_document_pattern_text_boundary(lexer, *inner_quote, raw))
+        else if (ash_document_operand_text_boundary(lexer, *inner_quote, raw))
             break;
         if (!raw && ch == '"') {
             *inner_quote = !*inner_quote;
@@ -2558,10 +2558,10 @@ static enum ash_lexer_result ash_lexer_scan_document_pattern_text(struct ash_lex
 }
 
 static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode, const struct ash_operand_quotes* quotes) {
-    bool document_pattern = mode == ASH_OPERAND_BASH_DOCUMENT_PATTERN;
-    bool double_quoted = mode != ASH_OPERAND_UNQUOTED && !document_pattern;
+    bool document_unquoted = mode == ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
+    bool double_quoted = mode != ASH_OPERAND_UNQUOTED && !document_unquoted;
     bool backquote_escape_double_quote = mode == ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES;
-    bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED || document_pattern;
+    bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED || document_unquoted;
     bool inner_quote = bash_quotes && quotes != NULL && quotes->start;
     size_t raw_end = 0u;
     while (!ash_lexer_at_end(lexer)) {
@@ -2571,8 +2571,8 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
         }
         char ch = ash_lexer_peek(lexer, 0u);
         enum ash_lexer_result result;
-        if (document_pattern && (ch == '\'' || !ash_document_pattern_text_boundary(lexer, inner_quote, lexer->offset < raw_end))) {
-            result = ash_lexer_scan_document_pattern_text(lexer, word, &inner_quote, &raw_end, ch == '\'');
+        if (document_unquoted && (ch == '\'' || !ash_document_operand_text_boundary(lexer, inner_quote, lexer->offset < raw_end))) {
+            result = ash_lexer_scan_document_operand_text(lexer, word, &inner_quote, &raw_end, ch == '\'');
         }
         else if (double_quoted && ch == '"') {
             if (!bash_quotes) {
@@ -2591,10 +2591,10 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
         else if (ch == '"' && !double_quoted) {
             result = ash_lexer_scan_double_quote(lexer, word, ASH_QUOTE_DOUBLE, true, false);
         }
-        else if (ch == '$' && !double_quoted && !document_pattern && ash_lexer_starts_with(lexer, "$'")) {
+        else if (ch == '$' && !double_quoted && !document_unquoted && ash_lexer_starts_with(lexer, "$'")) {
             result = ash_lexer_scan_dollar_single_quote(lexer, word);
         }
-        else if (ch == '$' && !double_quoted && !document_pattern && ash_lexer_starts_with(lexer, "$\"")) {
+        else if (ch == '$' && !double_quoted && !document_unquoted && ash_lexer_starts_with(lexer, "$\"")) {
             result = ash_lexer_scan_double_quote(lexer, word, ASH_QUOTE_LOCALE, true, false);
         }
         else if (ch == '$') {

@@ -665,7 +665,7 @@ static void ash_parameter_selection_destroy(struct ash_parameter_selection* sele
     ash_word_destroy(&selection->word);
 }
 
-static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash_word_part* part, size_t operand_position, bool double_quoted, struct ash_word* word);
+static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash_word_part* part, size_t operand_position, enum ash_operand_action action, struct ash_word* word);
 
 static bool ash_parameter_reference_state(const struct ash_shell* shell, const char* input, const struct ash_parameter_reference* reference, bool* null) {
     const char* name = input + reference->start;
@@ -717,7 +717,7 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
         selection->longest = part->text[position + 1u] == removal;
         selection->result_quoted = ash_word_part_is_quoted(part);
         if (!ash_append_parameter_reference(shell, part->text, &reference, &selection->value) ||
-            !ash_parameter_operand_word(shell, part, position + (selection->longest ? 2u : 1u), false, &selection->word)) {
+            !ash_parameter_operand_word(shell, part, position + (selection->longest ? 2u : 1u), selection->action, &selection->word)) {
             ash_parameter_selection_destroy(selection);
             return false;
         }
@@ -742,10 +742,6 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
         }
         selection->kind = ASH_PARAMETER_SELECTED_WORD;
         selection->result_quoted = ash_word_part_is_quoted(part);
-        if (!ash_parameter_operand_word(shell, part, position + 1u, selection->result_quoted, &selection->word)) {
-            ash_parameter_selection_destroy(selection);
-            return false;
-        }
         if (operator == '=' || operator == '?') {
             selection->action = operator == '=' ? ASH_OPERAND_ASSIGN : ASH_OPERAND_ERROR;
             if (operator == '?' && position + 1u == part->length - 1u) {
@@ -753,6 +749,10 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
             }
             selection->target_name = part->text + reference.start;
             selection->target_length = reference.end - reference.start;
+        }
+        if (!ash_parameter_operand_word(shell, part, position + 1u, selection->action, &selection->word)) {
+            ash_parameter_selection_destroy(selection);
+            return false;
         }
         return true;
     }
@@ -1343,7 +1343,7 @@ fail:
     return false;
 }
 
-static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash_word_part* part, size_t operand_position, bool double_quoted, struct ash_word* word) {
+static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash_word_part* part, size_t operand_position, enum ash_operand_action action, struct ash_word* word) {
     const char* source = part->raw_source != NULL ? part->raw_source : part->text;
     size_t length = part->raw_source != NULL ? part->raw_length : part->length;
     size_t delimiter_length = part->operand_quotes.escaped_brace ? 2u : 1u;
@@ -1388,9 +1388,12 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
         return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
     lexer.length = length - delimiter_length;
+    /* Unlike a replacement value, a diagnostic exposed by document quote
+     * removal is parsed as its own word, just like a removal pattern. */
+    bool double_quoted = ash_word_part_is_quoted(part) && action != ASH_OPERAND_REMOVE_PREFIX && action != ASH_OPERAND_REMOVE_SUFFIX && !(joined_header && action == ASH_OPERAND_ERROR);
     enum ash_operand_quote_mode mode = ASH_OPERAND_UNQUOTED;
     if ((double_quoted || joined_header) && ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX)) {
-        mode = double_quoted ? ASH_OPERAND_BASH_DOUBLE_QUOTED : ASH_OPERAND_BASH_DOCUMENT_PATTERN;
+        mode = double_quoted ? ASH_OPERAND_BASH_DOUBLE_QUOTED : ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
     }
     else if (double_quoted) {
         mode = part->backquote_escape_double_quote ? ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES : ASH_OPERAND_DOUBLE_QUOTED;
