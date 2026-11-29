@@ -153,6 +153,12 @@ struct ash_shell {
     ash_command_substitution_fn command_substitution;
 };
 
+static inline bool ash_shell_diagnostic_errexit(const struct ash_shell* shell) {
+    /* POSIX guards suppress -e, not the independent expansion error rule. */
+    bool suppressed = ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) ? shell->errexit_suppressed : shell->errexit_diagnostics_suppressed;
+    return (shell->options & ASH_SHELL_OPTION_ERREXIT) != 0u && !suppressed;
+}
+
 bool ash_shell_context_init(
     struct ash_shell* shell,
     const struct ash_shell_context_config* config

@@ -12,6 +12,7 @@
 #include "applets/shell/ash/command_cache.h"
 #include "applets/shell/ash/control.h"
 #include "applets/shell/ash/diagnostic.h"
+#include "applets/shell/ash/input.h"
 #include "applets/shell/ash/locale_state.h"
 #include "applets/shell/ash/scope.h"
 #include "applets/shell/ash/shell_context.h"
@@ -319,13 +320,17 @@ static struct ash_var* ash_var_find_in_scope(
     return NULL;
 }
 
-static bool ash_var_readonly_error(struct ash_shell* shell, const struct ash_var* var, bool assignment) {
+enum ash_var_write_kind { ASH_WRITE_BUILTIN, ASH_WRITE_ASSIGNMENT, ASH_WRITE_PARAMETER };
+
+static bool ash_var_readonly_error(struct ash_shell* shell, const struct ash_var* var, enum ash_var_write_kind kind) {
     ash_diag(shell, "%s: readonly variable", var->name);
     errno = EPERM;
-    if (assignment) {
+    if (kind != ASH_WRITE_BUILTIN) {
         if (shell->forked_execution || ash_shell_policy_noninteractive_posix(&shell->policy, false)) {
             shell->should_exit = true;
-            shell->requested_exit_status = 1;
+            bool usage = kind == ASH_WRITE_PARAMETER && shell->input_stack != NULL && shell->input_stack->subshell_body && ash_shell_policy_is_bash(&shell->policy) &&
+                         !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) && !ash_shell_diagnostic_errexit(shell);
+            shell->requested_exit_status = usage ? 2 : 1;
         }
         else {
             ash_control_discard_unit(shell, 1);
@@ -334,16 +339,16 @@ static bool ash_var_readonly_error(struct ash_shell* shell, const struct ash_var
     return false;
 }
 
-static bool ash_var_writable(struct ash_shell* shell, const struct ash_var* var, bool assignment_error) {
-    return var == NULL || (var->attributes & ASH_VAR_ATTR_READONLY) == 0u || ash_var_readonly_error(shell, var, assignment_error);
+static bool ash_var_writable(struct ash_shell* shell, const struct ash_var* var, enum ash_var_write_kind kind) {
+    return var == NULL || (var->attributes & ASH_VAR_ATTR_READONLY) == 0u || ash_var_readonly_error(shell, var, kind);
 }
 
 bool ash_var_assignment_allowed(struct ash_shell* shell, const char* name, size_t name_length) {
-    return ash_var_writable(shell, ash_var_find_len_const(shell, name, name_length), true);
+    return ash_var_writable(shell, ash_var_find_len_const(shell, name, name_length), ASH_WRITE_ASSIGNMENT);
 }
 
 bool ash_var_builtin_assignment_allowed(struct ash_shell* shell, const char* name, size_t name_length) {
-    return ash_var_writable(shell, ash_var_find_len_const(shell, name, name_length), false);
+    return ash_var_writable(shell, ash_var_find_len_const(shell, name, name_length), ASH_WRITE_BUILTIN);
 }
 
 static bool ash_var_create_in_scope(struct ash_shell* shell, struct ash_scope* scope, const char* name, size_t name_length, const char* value, uint32_t attributes) {
@@ -378,21 +383,20 @@ static bool ash_var_create_in_scope(struct ash_shell* shell, struct ash_scope* s
     return ash_vars_refresh_locale(shell);
 }
 
-static bool ash_var_set_in_scope(
-    struct ash_shell* shell,
-    struct ash_scope* scope,
-    const char* name,
-    size_t name_length,
-    const char* value,
-    uint32_t attributes,
-    bool force_export
-) {
+static bool ash_var_store(struct ash_shell* shell,
+                          struct ash_scope* scope,
+                          struct ash_var* var,
+                          enum ash_var_write_kind kind,
+                          const char* name,
+                          size_t name_length,
+                          const char* value,
+                          uint32_t attributes,
+                          bool force_export) {
     if (scope == NULL) {
         errno = EINVAL;
         return false;
     }
-    struct ash_var* var = ash_var_find_in_scope(scope, name, name_length);
-    if (!ash_var_assignment_allowed(shell, name, name_length) || !ash_var_writable(shell, var, true)) {
+    if (!ash_var_writable(shell, var, kind)) {
         return false;
     }
     /*
@@ -428,12 +432,18 @@ static bool ash_var_set_in_scope(
     return ash_vars_refresh_locale(shell);
 }
 
+static bool ash_var_set_in_scope(struct ash_shell* shell, struct ash_scope* scope, const char* name, size_t name_length, const char* value, uint32_t attributes, bool force_export) {
+    if (scope != NULL && !ash_var_assignment_allowed(shell, name, name_length))
+        return false;
+    return ash_var_store(shell, scope, ash_var_find_in_scope(scope, name, name_length), ASH_WRITE_ASSIGNMENT, name, name_length, value, attributes, force_export);
+}
+
 bool ash_var_take_rematch(struct ash_shell* shell, struct ash_value* captures) {
     static const char name[] = "BASH_REMATCH";
     const size_t length = sizeof(name) - 1u;
     struct ash_scope* global = ash_scope_global(shell);
     struct ash_var* var = ash_var_find_in_scope(global, name, length);
-    if (!ash_var_writable(shell, var, false))
+    if (!ash_var_writable(shell, var, ASH_WRITE_BUILTIN))
         return false;
     if (var == NULL) {
         if (!ash_var_create_in_scope(shell, global, name, length, NULL, 0u))
@@ -451,6 +461,16 @@ bool ash_var_take_rematch(struct ash_shell* shell, struct ash_value* captures) {
     return true;
 }
 
+static bool ash_var_assign_visible(struct ash_shell* shell, const char* name, size_t name_length, const char* value, bool force_export, enum ash_var_write_kind kind) {
+    struct ash_scope* owner = NULL;
+    struct ash_var* var = ash_var_find_len(shell, name, name_length, &owner);
+    return ash_var_store(shell, owner != NULL ? owner : ash_scope_global(shell), var, kind, name, name_length, value, 0u, force_export);
+}
+
+bool ash_var_assign_parameter(struct ash_shell* shell, const char* name, size_t name_length, const char* value) {
+    return ash_var_assign_visible(shell, name, name_length, value, false, ASH_WRITE_PARAMETER);
+}
+
 bool ash_var_set_with_export(
     struct ash_shell* shell,
     const char* name,
@@ -458,20 +478,7 @@ bool ash_var_set_with_export(
     const char* value,
     bool force_export
 ) {
-    struct ash_scope* owner = NULL;
-    (void)ash_var_find_len(shell, name, name_length, &owner);
-    if (owner == NULL) {
-        owner = ash_scope_global(shell);
-    }
-    return ash_var_set_in_scope(
-        shell,
-        owner,
-        name,
-        name_length,
-        value,
-        0u,
-        force_export
-    );
+    return ash_var_assign_visible(shell, name, name_length, value, force_export, ASH_WRITE_ASSIGNMENT);
 }
 
 bool ash_var_set(
@@ -607,7 +614,7 @@ bool ash_var_update_attributes(
         return false;
     }
     if ((var->attributes & clear & ASH_VAR_ATTR_READONLY) != 0u) {
-        return ash_var_readonly_error(shell, var, false);
+        return ash_var_readonly_error(shell, var, ASH_WRITE_BUILTIN);
     }
     uint32_t candidate = (var->attributes | set) & ~clear;
     if (!ash_var_attributes_valid(candidate)) {
@@ -663,7 +670,7 @@ bool ash_var_unset(struct ash_shell* shell, const char* name) {
         return true;
     }
     if ((var->attributes & ASH_VAR_ATTR_READONLY) != 0u) {
-        return ash_var_readonly_error(shell, var, false);
+        return ash_var_readonly_error(shell, var, ASH_WRITE_BUILTIN);
     }
     struct ash_var** link = &owner->variables;
     while (*link != NULL) {

@@ -2501,6 +2501,8 @@ static int ash_subshell_child_main(void* user_data) {
         return 1;
     }
     ash_command_destroy(&redirections);
+    if (context->shell->input_stack != NULL)
+        context->shell->input_stack->subshell_body = true;
     int status = ash_execute_ast(
         context->shell,
         context->node->value.group.body

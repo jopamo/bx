@@ -24,14 +24,8 @@
 #include "lib/path_ops.h"
 #include "lib/text_buffer.h"
 
-static bool ash_expansion_errexit(const struct ash_shell* shell) {
-    /* POSIX guards suppress -e, not the independent expansion error rule. */
-    bool suppressed = ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) ? shell->errexit_suppressed : shell->errexit_diagnostics_suppressed;
-    return (shell->options & ASH_SHELL_OPTION_ERREXIT) != 0u && !suppressed;
-}
-
 static bool ash_expansion_fail(struct ash_shell* shell, bool terminate_context) {
-    bool errexit = ash_expansion_errexit(shell);
+    bool errexit = ash_shell_diagnostic_errexit(shell);
     if (shell->forked_execution || terminate_context || errexit) {
         shell->should_exit = true;
         /* Utility setup is isolated, but a fatal top-level diagnostic still
@@ -188,7 +182,7 @@ static bool ash_append_numbered_parameter(struct ash_shell* shell, struct bx_tex
             if (value == NULL && (shell->options & ASH_SHELL_OPTION_NOUNSET) != 0u) {
                 char fallback[] = {'$', digits[0]};
                 ash_diag_unbound_parameter(shell, fallback, sizeof(fallback));
-                if (ash_expansion_errexit(shell)) {
+                if (ash_shell_diagnostic_errexit(shell)) {
                     return ash_expansion_fail(shell, true);
                 }
             }
@@ -1243,7 +1237,7 @@ static bool ash_operand_frames_complete(struct ash_shell* shell, struct ash_oper
     }
     if (frame->action == ASH_OPERAND_ASSIGN) {
         const char* value = frame->capture.data != NULL ? frame->capture.data : "";
-        if (!ash_var_set_with_export(shell, frame->target_name, frame->target_length, value, false)) {
+        if (!ash_var_assign_parameter(shell, frame->target_name, frame->target_length, value)) {
             return ash_expansion_infrastructure_failure(shell);
         }
         /* Substitute the assigned value, not the operand's quoted spans. */

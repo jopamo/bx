@@ -25,6 +25,9 @@ enum ash_input_stream_ownership {
 struct ash_input_source {
     enum ash_input_kind kind;
     enum ash_input_transport transport;
+    /* Set in the forked copy when a parenthesized body takes over this input.
+     * Utility setup inherits it; eval, source and command substitution do not. */
+    bool subshell_body;
     /* Borrowed from the context-owned interned source-name pool. */
     const char* name;
     struct ash_source_name* name_record;

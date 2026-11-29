@@ -78,6 +78,7 @@ bool ash_var_builtin_assignment_allowed(struct ash_shell* shell, const char* nam
  * Failed environment publication retains the old binding and attributes.
  * Locale activation follows that commit and can leave a dirty locale request.
  */
+bool ash_var_assign_parameter(struct ash_shell* shell, const char* name, size_t name_length, const char* value);
 bool ash_var_set_with_export(
     struct ash_shell* shell,
     const char* name,
