@@ -768,6 +768,48 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
     return true;
 }
 
+struct ash_expansion_component {
+    struct bx_text_buffer text;
+    bool split;
+    bool quoted;
+    bool new_field;
+};
+
+struct ash_expansion_components {
+    struct ash_expansion_component* values;
+    size_t count;
+    size_t capacity;
+};
+
+static void ash_expansion_components_destroy(struct ash_expansion_components* components) {
+    for (size_t i = 0u; i < components->count; i++) {
+        bx_text_buffer_destroy(&components->values[i].text);
+    }
+    free(components->values);
+}
+
+static bool ash_expansion_components_push(struct ash_shell* shell, struct ash_expansion_components* components, struct bx_text_buffer* text, bool split, bool quoted, bool new_field) {
+    if (components->count == components->capacity) {
+        size_t capacity = components->capacity == 0u ? 4u : components->capacity * 2u;
+        if (capacity < components->capacity || capacity > SIZE_MAX / sizeof(*components->values)) {
+            return ash_expansion_oom(shell);
+        }
+        struct ash_expansion_component* grown = realloc(components->values, capacity * sizeof(*grown));
+        if (grown == NULL) {
+            return ash_expansion_oom(shell);
+        }
+        components->values = grown;
+        components->capacity = capacity;
+    }
+    /* Retain the existing per-segment C-string policy for decoded NULs. */
+    text->length = strnlen(text->data != NULL ? text->data : "", text->length);
+    components->values[components->count++] = (struct ash_expansion_component){*text, split, quoted, new_field};
+    *text = (struct bx_text_buffer){0};
+    return true;
+}
+
+static bool ash_split_components(struct ash_shell* shell, const struct ash_expansion_components* components, struct ash_expanded_fields* fields, struct ash_expanded_fields* patterns);
+
 struct ash_operand_frame {
     const struct ash_word* borrowed;
     struct ash_word owned;
@@ -788,6 +830,8 @@ struct ash_operand_frame {
     /* Innermost active private capture for this frame, or SIZE_MAX to emit. */
     size_t capture_index;
     struct bx_text_buffer capture;
+    struct ash_expansion_components message;
+    bool split_message;
     bool capture_escape;
     struct bx_text_buffer snapshot;
     bool longest;
@@ -808,6 +852,7 @@ static void ash_operand_frames_init(struct ash_operand_frames* frames, const str
 static void ash_operand_frames_pop(struct ash_operand_frames* frames) {
     struct ash_operand_frame* frame = &frames->values[--frames->count];
     ash_word_destroy(&frame->owned);
+    ash_expansion_components_destroy(&frame->message);
     bx_text_buffer_destroy(&frame->capture);
     bx_text_buffer_destroy(&frame->snapshot);
 }
@@ -852,6 +897,7 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
         .target_length = selection->target_length,
         .action = selection->action,
         .error_default = selection->error_default,
+        .split_message = selection->action == ASH_OPERAND_ERROR && selection->error_default == NULL && (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u,
         .capture_index = capture_index,
         .snapshot = selection->value,
         .longest = selection->longest,
@@ -934,10 +980,18 @@ static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct a
 
 static bool ash_operand_capture(struct ash_shell* shell, struct ash_operand_frames* frames, const char* text, size_t length, bool quoted) {
     size_t index = frames->values[frames->count - 1u].capture_index;
-    if (index == SIZE_MAX || length == 0u) {
+    if (index == SIZE_MAX) {
         return true;
     }
     struct ash_operand_frame* owner = &frames->values[index];
+    if (owner->split_message) {
+        struct bx_text_buffer value = {0};
+        bool ok = ash_expansion_append_span(shell, &value, text, length) && ash_expansion_components_push(shell, &owner->message, &value, !quoted, quoted, false);
+        bx_text_buffer_destroy(&value);
+        return ok;
+    }
+    if (length == 0u)
+        return true;
     if (owner->action == ASH_OPERAND_REMOVE_PREFIX || owner->action == ASH_OPERAND_REMOVE_SUFFIX) {
         return ash_append_pattern_span(shell, &owner->capture, text, length, quoted, &owner->capture_escape);
     }
@@ -990,6 +1044,16 @@ static bool ash_operand_frames_complete(struct ash_shell* shell, struct ash_oper
         return ash_operand_capture(shell, frames, completion->text, completion->length, completion->quoted);
     }
     if (frame->action == ASH_OPERAND_ERROR) {
+        if (frame->split_message) {
+            struct ash_expanded_fields fields = {0};
+            bool ok = ash_split_components(shell, &frame->message, &fields, NULL);
+            for (size_t i = 0u; ok && i < fields.count; i++) {
+                ok = (i == 0u || ash_expansion_append_char(shell, &frame->capture, ' ')) && ash_expansion_append_text(shell, &frame->capture, fields.values[i]);
+            }
+            ash_expanded_fields_destroy(&fields);
+            if (!ok)
+                return false;
+        }
         const char* message = frame->error_default != NULL ? frame->error_default : (frame->capture.data != NULL ? frame->capture.data : "");
         ash_diag_parameter_error(shell, frame->target_name, frame->target_length, message);
         return ash_expansion_fail(shell, !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_INTERACTIVE));
@@ -1053,6 +1117,50 @@ static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer
 static bool ash_parameter_is(const struct ash_word_part* part, char parameter) {
     return part->kind == ASH_WORD_PARAMETER && ((part->length == 2u && part->text[0] == '$' && part->text[1] == parameter) ||
                                                 (part->length == 4u && part->text[0] == '$' && part->text[1] == '{' && part->text[2] == parameter && part->text[3] == '}'));
+}
+
+/* Error words report fields, without pathname expansion. Keep source text
+ * literal, but split an unquoted selected substitution, including its text. */
+static bool ash_operand_expand_part(struct ash_shell* shell, struct ash_operand_frames* frames, const struct ash_word_part* part, bool literal, struct bx_text_buffer* component, int* status) {
+    struct ash_operand_frame* frame = &frames->values[frames->count - 1u];
+    struct ash_operand_frame* owner = frame->capture_index == SIZE_MAX ? NULL : &frames->values[frame->capture_index];
+    bool message = owner != NULL && owner->split_message;
+    bool quoted = ash_word_part_is_quoted(part);
+    bool at = message && ash_parameter_is(part, '@');
+    if (at && quoted) {
+        const struct ash_positional_frame* args = ash_scope_positionals(shell);
+        if (args == NULL || args->count == 0u)
+            return true;
+    }
+    if (message && !quoted && (at || ash_parameter_is(part, '*'))) {
+        const char* ifs = ash_var_get(shell, "IFS");
+        if (ifs != NULL && *ifs == '\0') {
+            const struct ash_positional_frame* args = ash_scope_positionals(shell);
+            bool separate = false;
+            for (size_t i = 0u; args != NULL && i < args->count; i++) {
+                if (!at && owner != frame && !args->values[i][0])
+                    continue;
+                if (!ash_expansion_append_text(shell, component, args->values[i]) || !ash_expansion_components_push(shell, &owner->message, component, false, false, separate))
+                    return false;
+                separate = true;
+            }
+            return true;
+        }
+        /* A selected default word scalarizes $@ with spaces. Bash protects
+         * that value when its separator differs from the IFS join byte. */
+        bool nested_at = at && frame != owner;
+        if (!ash_append_positionals_joined(shell, nested_at ? '@' : '*', component))
+            return false;
+        bool split = !nested_at || ifs == NULL || *ifs == ' ';
+        return ash_expansion_components_push(shell, &owner->message, component, split, false, false);
+    }
+    if (!(literal ? ash_expansion_append_span(shell, component, part->text, part->length) : ash_expand_part(shell, part, component, status)))
+        return false;
+    if (message) {
+        bool split = !quoted && !literal && (part->kind != ASH_WORD_TEXT || owner != frame);
+        return ash_expansion_components_push(shell, &owner->message, component, split, quoted, false);
+    }
+    return ash_operand_capture(shell, frames, component->data, component->length, quoted);
 }
 
 /* Retain only offsets into the final scalar, never pointers into a growing
@@ -1309,14 +1417,13 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         }
         struct bx_text_buffer component;
         bx_text_buffer_init(&component);
-        if (!(literal_part ? ash_expansion_append_span(shell, &component, part->text, part->length) : ash_expand_part(shell, part, &component, substitution_status))) {
+        if (!ash_operand_expand_part(shell, &frames, part, literal_part, &component, substitution_status)) {
             bx_text_buffer_destroy(&component);
             goto fail;
         }
 
         bool appended = (result_value == NULL || ash_expansion_append_span(shell, result_value, component.data, component.length)) &&
-                        (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex, &pattern_escape)) &&
-                        ash_operand_capture(shell, &frames, component.data, component.length, ash_word_part_is_quoted(part));
+                        (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex, &pattern_escape));
         if (document != NULL && appended) {
             if (ash_parameter_is(part, '@'))
                 frame->document_at = true;
@@ -1680,46 +1787,6 @@ static bool ash_expanded_fields_push(
     );
 }
 
-struct ash_expansion_component {
-    struct bx_text_buffer text;
-    bool split;
-    bool quoted;
-    bool new_field;
-};
-
-struct ash_expansion_components {
-    struct ash_expansion_component* values;
-    size_t count;
-    size_t capacity;
-};
-
-static void ash_expansion_components_destroy(struct ash_expansion_components* components) {
-    for (size_t i = 0u; i < components->count; i++) {
-        bx_text_buffer_destroy(&components->values[i].text);
-    }
-    free(components->values);
-}
-
-static bool ash_expansion_components_push(struct ash_shell* shell, struct ash_expansion_components* components, struct bx_text_buffer* text, bool split, bool quoted, bool new_field) {
-    if (components->count == components->capacity) {
-        size_t capacity = components->capacity == 0u ? 4u : components->capacity * 2u;
-        if (capacity < components->capacity || capacity > SIZE_MAX / sizeof(*components->values)) {
-            return ash_expansion_oom(shell);
-        }
-        struct ash_expansion_component* grown = realloc(components->values, capacity * sizeof(*grown));
-        if (grown == NULL) {
-            return ash_expansion_oom(shell);
-        }
-        components->values = grown;
-        components->capacity = capacity;
-    }
-    /* Retain the existing per-segment C-string policy for decoded NULs. */
-    text->length = strnlen(text->data != NULL ? text->data : "", text->length);
-    components->values[components->count++] = (struct ash_expansion_component){*text, split, quoted, new_field};
-    *text = (struct bx_text_buffer){0};
-    return true;
-}
-
 struct ash_split_candidate {
     struct bx_text_buffer value;
     struct bx_text_buffer pattern;
@@ -2073,7 +2140,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             continue;
         }
         bool split = ash_part_requires_splitting(part) || (frame->operand && !quoted && part->kind == ASH_WORD_TEXT);
-        if (!ash_expand_part(shell, part, &component, substitution_status) || !ash_operand_capture(shell, &frames, component.data, component.length, ash_word_part_is_quoted(part)) ||
+        if (!ash_operand_expand_part(shell, &frames, part, false, &component, substitution_status) ||
             (frame->capture_index == SIZE_MAX && !ash_expansion_components_push(shell, components, &component, split, quoted, false))) {
             goto fail;
         }
