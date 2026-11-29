@@ -1802,12 +1802,12 @@ struct ash_command_child_context {
     char** assignment_values;
 };
 
-static bool ash_bash_child_redirections(const struct ash_shell* shell) {
+static bool ash_default_bash_mode(const struct ash_shell* shell) {
     return ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX);
 }
 
 static void ash_detach_for_redirections(struct ash_shell* shell, size_t count) {
-    bool top_level_setup = count != 0u && !shell->forked_execution && ash_bash_child_redirections(shell);
+    bool top_level_setup = count != 0u && !shell->forked_execution && ash_default_bash_mode(shell);
     ash_shell_context_detach_after_fork(shell);
     if (top_level_setup)
         shell->forked_execution = ASH_PROCESS_TOP_LEVEL_SETUP;
@@ -1896,7 +1896,7 @@ static int ash_execute_single_command_forked(
     struct ash_command prepared = *command;
     /* Default Bash prepares prefixes and traces in the caller, then expands
      * redirections in the utility child. POSIX setup stays caller-owned. */
-    bool prepare_redirections = command->redir_count != 0u && !ash_bash_child_redirections(shell);
+    bool prepare_redirections = command->redir_count != 0u && !ash_default_bash_mode(shell);
     if (prepare_redirections) {
         if (ash_redirection_transaction_apply(shell, command, &saved) != 0) {
             return 1;
@@ -2692,6 +2692,9 @@ static int ash_execute_ast_pipeline_forked(
 }
 
 static int ash_execute_ast_pipeline(struct ash_shell* shell, const struct ash_ast* node, bool fork_root) {
+    /* ! still suppresses errexit in a background pipeline, but Bash wait
+     * reports the job's status, not its foreground logical negation. */
+    bool invert_status = node->value.pipeline.negated && !(fork_root && ash_default_bash_mode(shell));
     bool saved = shell->errexit_suppressed;
     shell->errexit_suppressed = saved || node->value.pipeline.negated;
     int status;
@@ -2706,7 +2709,7 @@ static int ash_execute_ast_pipeline(struct ash_shell* shell, const struct ash_as
         (void)ash_errexit_status(shell, status);
     }
 
-    return node->value.pipeline.negated ? (status == 0 ? 1 : 0) : status;
+    return invert_status ? (status == 0 ? 1 : 0) : status;
 }
 
 static bool ash_execution_suppressed(const struct ash_shell* shell) {
