@@ -763,6 +763,7 @@ struct ash_expansion_component {
     bool split;
     bool quoted;
     bool new_field;
+    size_t previous_at_boundary;
 };
 
 struct ash_expansion_components {
@@ -793,7 +794,7 @@ static bool ash_expansion_components_push(struct ash_shell* shell, struct ash_ex
     }
     /* Retain the existing per-segment C-string policy for decoded NULs. */
     text->length = strnlen(text->data != NULL ? text->data : "", text->length);
-    components->values[components->count++] = (struct ash_expansion_component){*text, split, quoted, new_field};
+    components->values[components->count++] = (struct ash_expansion_component){*text, split, quoted, new_field, 0u};
     *text = (struct bx_text_buffer){0};
     return true;
 }
@@ -811,6 +812,8 @@ struct ash_operand_frame {
     bool tilde_position;
     bool operand;
     size_t component_start;
+    size_t pending_at_boundary;
+    bool keep_at_fields;
     bool trim_field_edges;
     bool document_at;
     bool result_quoted;
@@ -2172,6 +2175,19 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             frame->entered = true;
         }
         if (frame->index == active_word->count) {
+            /* A reached multi-field quoted list keeps the other positional
+             * boundaries in this operand. Otherwise rejoin just its pending
+             * members, not already completed nested words. */
+            if (!frame->keep_at_fields) {
+                for (size_t i = frame->pending_at_boundary; i != 0u; i = components->values[i].previous_at_boundary) {
+                    if (!ash_expansion_append_char(shell, &components->values[i - 1u].text, ' '))
+                        goto fail;
+                    components->values[i].new_field = false;
+                }
+            }
+            else if (frames.count > 1u) {
+                frames.values[frames.count - 2u].keep_at_fields = true;
+            }
             if (frame->trim_field_edges)
                 ash_trim_operand_field_edges(components, frame->component_start);
             struct ash_operand_completion completion;
@@ -2242,10 +2258,19 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             if ((positionals == NULL || positionals->count == 0u) && !ash_collect_empty_list(shell, frame, components)) {
                 goto fail;
             }
-            bool protect = quoted || (frame->operand && ash_parameter_is(part, '@') && ash_shell_policy_is_bash(&shell->policy) && ash_operand_at_protects_members(ash_var_get(shell, "IFS")));
+            const char* ifs = frame->operand && !quoted && ash_parameter_is(part, '@') && ash_shell_policy_is_bash(&shell->policy) ? ash_var_get(shell, "IFS") : NULL;
+            bool protect = quoted || ash_operand_at_protects_members(ifs);
+            bool rejoin = !quoted && protect && strchr(ifs, ' ') == NULL;
+            if (protect && !rejoin && positionals != NULL && positionals->count > 1u)
+                frame->keep_at_fields = true;
             for (size_t j = 0u; positionals != NULL && j < positionals->count; j++) {
                 if (!ash_expansion_append_text(shell, &component, positionals->values[j]) || !ash_expansion_components_push(shell, components, &component, !protect, protect, j != 0u)) {
                     goto fail;
+                }
+                if (rejoin && j != 0u) {
+                    size_t i = components->count - 1u;
+                    components->values[i].previous_at_boundary = frame->pending_at_boundary;
+                    frame->pending_at_boundary = i;
                 }
             }
             continue;
