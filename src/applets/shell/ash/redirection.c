@@ -300,9 +300,7 @@ int ash_redirection_transaction_apply(
         if (redirection->target_word != NULL) {
             bool ok;
             if (redirection->kind == ASH_REDIR_HERE_STRING) {
-                ok = ash_expand_word(shell, redirection->target_word, &target, NULL);
-                /* A commandless Bash here-string reports setup status, not substitution status. */
-                transaction->substitution_status = 0;
+                ok = ash_expand_word(shell, redirection->target_word, &target, &transaction->substitution_status);
             }
             else {
                 ok = ash_expand_redirection(shell, redirection->target_word, &target, &transaction->substitution_status) == ASH_REDIRECTION_EXPANSION_OK;
