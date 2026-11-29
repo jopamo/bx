@@ -810,6 +810,8 @@ struct ash_operand_frame {
     bool value_started;
     bool tilde_position;
     bool operand;
+    size_t component_start;
+    bool trim_field_edges;
     bool document_at;
     bool result_quoted;
     /* Targets borrow the suspended parent word's spelling. */
@@ -2098,7 +2100,7 @@ static bool ash_collect_empty_list(struct ash_shell* shell, const struct ash_ope
     return frame->capture_index != SIZE_MAX || !frame->result_quoted || !ash_shell_policy_is_bash(&shell->policy) || ash_expansion_components_push(shell, components, &empty, false, true, false);
 }
 
-static bool ash_positional_emits_fields(struct ash_shell* shell, const struct ash_operand_frame* frame, const struct ash_word_part* part) {
+static bool ash_positional_emits_fields(struct ash_shell* shell, struct ash_operand_frame* frame, const struct ash_word_part* part) {
     if (ash_parameter_is(part, '@'))
         return true;
     if (ash_word_part_is_quoted(part) || !ash_parameter_is(part, '*'))
@@ -2107,9 +2109,35 @@ static bool ash_positional_emits_fields(struct ash_shell* shell, const struct as
      * character. Unset IFS uses space; empty IFS leaves positional boundaries. */
     if (frame->operand && ash_shell_policy_is_bash(&shell->policy)) {
         const char* ifs = ash_var_get(shell, "IFS");
-        return ifs != NULL && *ifs == '\0';
+        if (ifs == NULL || *ifs != '\0')
+            return false;
+        frame->trim_field_edges = true;
     }
     return true;
+}
+
+/* With empty IFS, an unquoted $* separates fields inside its operand.
+ * Outer text joins the surviving first and last fields, not dropped ones. */
+static void ash_trim_operand_field_edges(struct ash_expansion_components* components, size_t start) {
+    while (components->count > start) {
+        struct ash_expansion_component* tail = &components->values[components->count - 1u];
+        if (tail->quoted || tail->text.length != 0u)
+            break;
+        bx_text_buffer_destroy(&tail->text);
+        components->count--;
+    }
+    for (size_t i = start; i < components->count; i++) {
+        struct ash_expansion_component* next = &components->values[i];
+        next->new_field = false;
+        if (next->quoted || next->text.length != 0u) {
+            /* Keep the live head at start so enclosing frames need not
+             * traverse the same padding. The empty buffers remain owned. */
+            struct ash_expansion_component padding = components->values[start];
+            components->values[start] = *next;
+            *next = padding;
+            break;
+        }
+    }
 }
 
 static bool ash_collect_components(struct ash_shell* shell, const struct ash_word* word, struct ash_expansion_components* components, int* substitution_status) {
@@ -2121,6 +2149,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
         const struct ash_word* active_word = ash_operand_frame_word(frame);
         if (!frame->entered) {
+            frame->component_start = components->count;
             struct ash_tilde_prefix prefix = {0};
             if (!frame->assignment && !ash_leading_tilde(shell, active_word, &prefix)) {
                 goto fail;
@@ -2137,6 +2166,8 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             frame->entered = true;
         }
         if (frame->index == active_word->count) {
+            if (frame->trim_field_edges)
+                ash_trim_operand_field_edges(components, frame->component_start);
             struct ash_operand_completion completion;
             bool collected = ash_operand_frames_complete(shell, &frames, &completion);
             if (collected && completion.produced && frames.values[frames.count - 1u].capture_index == SIZE_MAX) {
