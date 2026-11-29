@@ -588,6 +588,12 @@ static int ash_pathname_execute_plan(
         if (current.count == 0u) {
             break;
         }
+        if (i == plan->count - 1u && plan->components[i].active && plan->trailing_separator[0] == '\0') {
+            /* Directory entries already establish final matches. Looking
+             * them up again would require search permission as well as read. */
+            *output = current;
+            return 0;
+        }
     }
 
     for (size_t i = 0u; i < current.count; i++) {
