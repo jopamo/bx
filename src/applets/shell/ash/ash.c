@@ -2145,6 +2145,7 @@ static bool ash_command_substitute(
     struct bx_text_buffer captured;
     bx_text_buffer_init(&captured);
     bool read_ok = true;
+    bool warn_on_nul = ash_shell_policy_is_bash(&shell->policy);
     char chunk[4096];
     while (true) {
         ssize_t count = read(pipe_fds[0], chunk, sizeof(chunk));
@@ -2153,6 +2154,10 @@ static bool ash_command_substitute(
             /* SC-unspecified NUL output is discarded before string expansion. */
             const char* nul = memchr(chunk, '\0', text_length);
             if (nul != NULL) {
+                if (warn_on_nul) {
+                    ash_diag_expansion(shell, "warning: command substitution: ignored null byte in input");
+                    warn_on_nul = false;
+                }
                 text_length = (size_t)(nul - chunk);
                 for (size_t i = text_length + 1u; i < (size_t)count; i++) {
                     if (chunk[i] != '\0') {
