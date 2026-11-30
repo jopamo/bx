@@ -2590,7 +2590,11 @@ static enum ash_lexer_result ash_lexer_scan_document_operand_text(struct ash_lex
     return ASH_LEXER_TOKEN;
 }
 
-static enum ash_lexer_result ash_lexer_scan_parameter_operand_parts(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode, const struct ash_operand_quotes* quotes) {
+static enum ash_lexer_result ash_lexer_scan_parameter_operand_parts(struct ash_lexer* lexer,
+                                                                    struct ash_word* word,
+                                                                    enum ash_operand_quote_mode mode,
+                                                                    const struct ash_operand_quotes* quotes,
+                                                                    const unsigned char* ansi_starts) {
     bool document_unquoted = mode == ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
     bool double_quoted = mode != ASH_OPERAND_UNQUOTED && mode != ASH_OPERAND_EXPANSION_MESSAGE && !document_unquoted;
     bool backquote_escape_double_quote = mode == ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES;
@@ -2626,7 +2630,7 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_parts(struct ash_l
         else if (ch == '"' && !double_quoted) {
             result = ash_lexer_scan_double_quote(lexer, word, ASH_QUOTE_DOUBLE, true, false);
         }
-        else if (ch == '$' && dollar_quotes && ash_lexer_starts_with(lexer, "$'")) {
+        else if (ch == '$' && (dollar_quotes || (ansi_starts != NULL && ansi_starts[ash_lexer_current_location(lexer).offset - word->location.offset])) && ash_lexer_starts_with(lexer, "$'")) {
             result = ash_lexer_scan_dollar_single_quote(lexer, word);
         }
         else if (ch == '$' && dollar_quotes && ash_lexer_starts_with(lexer, "$\"")) {
@@ -2677,10 +2681,12 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_parts(struct ash_l
 }
 
 /* A parsed scalar has two quote passes. Only the physical pass recognizes
- * locale quotes; nested substitutions own their own source. Removing the
- * prefix before scanning parts lets an adjacent parameter name span it. */
-static enum ash_lexer_result ash_lexer_prepare_scalar(struct ash_lexer* cursor, struct bx_text_buffer* spelling) {
-    size_t start = cursor->offset;
+ * dollar quotes; nested substitutions own their own source. Removing the
+ * locale prefix lets an adjacent parameter name span it. Mark ANSI-C openers
+ * in the resulting spelling; the decoder supplies data, never shell syntax. */
+static enum ash_lexer_result ash_lexer_prepare_scalar(struct ash_lexer* cursor, struct bx_text_buffer* spelling, unsigned char** ansi_starts) {
+    const size_t origin = cursor->offset;
+    size_t start = origin;
     while (!ash_lexer_at_end(cursor)) {
         ash_lexer_skip_line_continuations(cursor);
         char ch = ash_lexer_peek(cursor, 0u);
@@ -2696,6 +2702,14 @@ static enum ash_lexer_result ash_lexer_prepare_scalar(struct ash_lexer* cursor, 
                 if (!bx_text_buffer_append_span(spelling, cursor->input + start, cursor->offset - start))
                     goto no_memory;
                 start = cursor->offset + 1u;
+            }
+            else if (frame == ASH_MATCH_ANSI_C_QUOTE) {
+                if (*ansi_starts == NULL) {
+                    *ansi_starts = calloc(cursor->length - origin, 1u);
+                    if (*ansi_starts == NULL)
+                        goto no_memory;
+                }
+                (*ansi_starts)[spelling->length + (cursor->offset - start)] = 1u;
             }
         }
         else {
@@ -2735,35 +2749,37 @@ static struct ash_source_location ash_scalar_location(struct ash_lexer* physical
     return ash_lexer_current_location(physical);
 }
 
-static bool ash_lexer_has_locale_candidate(const struct ash_lexer* lexer) {
+static bool ash_lexer_has_dollar_quote_candidate(const struct ash_lexer* lexer) {
     size_t i = lexer->offset;
     while (i < lexer->length) {
         const char* dollar = memchr(lexer->input + i, '$', lexer->length - i);
         if (dollar == NULL)
             break;
         i = (size_t)(dollar - lexer->input) + 1u;
-        if (ash_lexer_peek_logical_at(lexer, &i) == '"')
+        char next = ash_lexer_peek_logical_at(lexer, &i);
+        if (next == '"' || next == '\'')
             return true;
     }
     return false;
 }
 
 static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode, const struct ash_operand_quotes* quotes) {
-    if (mode != ASH_OPERAND_BASH_MATCHED_SCALAR || lexer->word_source != ASH_WORD_SOURCE_COMMAND || !ash_lexer_has_locale_candidate(lexer))
-        return ash_lexer_scan_parameter_operand_parts(lexer, word, mode, quotes);
+    if (mode != ASH_OPERAND_BASH_MATCHED_SCALAR || lexer->word_source != ASH_WORD_SOURCE_COMMAND || !ash_lexer_has_dollar_quote_candidate(lexer))
+        return ash_lexer_scan_parameter_operand_parts(lexer, word, mode, quotes, NULL);
 
     struct ash_lexer physical = *lexer;
     struct bx_text_buffer spelling = {0};
-    enum ash_lexer_result result = ash_lexer_prepare_scalar(&physical, &spelling);
+    unsigned char* ansi_starts = NULL;
+    enum ash_lexer_result result = ash_lexer_prepare_scalar(&physical, &spelling, &ansi_starts);
     if (result != ASH_LEXER_TOKEN)
         *lexer = physical;
     else if (spelling.data == NULL)
-        result = ash_lexer_scan_parameter_operand_parts(lexer, word, mode, quotes);
+        result = ash_lexer_scan_parameter_operand_parts(lexer, word, mode, quotes, ansi_starts);
     else {
         struct ash_lexer normalized;
         struct ash_source_location origin = ash_lexer_current_location(lexer);
         ash_lexer_init_at_with_options(&normalized, origin, spelling.data, spelling.length, &lexer->options);
-        result = ash_lexer_scan_parameter_operand_parts(&normalized, word, mode, quotes);
+        result = ash_lexer_scan_parameter_operand_parts(&normalized, word, mode, quotes, ansi_starts);
         size_t logical = 0u;
         if (result == ASH_LEXER_TOKEN) {
             for (size_t i = 0u; i < word->count; i++)
@@ -2775,6 +2791,7 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
             lexer->error_location = ash_scalar_location(lexer, spelling.data, &logical, normalized.error_location.offset - origin.offset);
         }
     }
+    free(ansi_starts);
     bx_text_buffer_destroy(&spelling);
     return result;
 }
