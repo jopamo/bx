@@ -216,6 +216,14 @@ void ash_diag_parameter_error(const struct ash_shell* shell, const char* name, s
     fprintf(stderr, ": %s\n", message);
 }
 
+void ash_diag_unmatched_backquote(const struct ash_shell* shell, const struct ash_word* word, size_t tail) {
+    ash_diag_prefix(shell, ASH_DIAGNOSTIC_EXPANSION, shell->execution_location);
+    fputs("bad substitution: no closing \"`\" in `", stderr);
+    for (size_t i = tail; i < word->count; i++)
+        (void)fwrite(word->parts[i].text, 1u, word->parts[i].length, stderr);
+    fputc('\n', stderr);
+}
+
 void ash_exec_error(
     const struct ash_shell* shell,
     const char* subject,

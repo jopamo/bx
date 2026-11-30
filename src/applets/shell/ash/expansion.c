@@ -622,8 +622,8 @@ static bool ash_scan_operand_span(struct ash_shell* shell, const struct ash_word
         ash_diag_expansion(shell, "parameter operand source position overflow");
         return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
-    /* A terminal backquote split by a tilde slash has a literal opener.
-     * Keep its paired delimiter out of the operand scanner too. */
+    /* A backquote split by a tilde slash has a literal opener. Handle the
+     * trailing delimiter after the expansions between slash and delimiter. */
     bool literal_close = part->kind == ASH_WORD_BACKQUOTE;
     lexer.length = end - literal_close;
     if (ash_lexer_scan_parameter_operand(&lexer, word, mode, &part->operand_quotes) != ASH_LEXER_TOKEN) {
@@ -635,6 +635,21 @@ static bool ash_scan_operand_span(struct ash_shell* shell, const struct ash_word
     }
     if (literal_close && ash_word_add_part(word, ASH_WORD_TEXT, ASH_QUOTE_NONE, ash_lexer_current_location(&lexer), source + lexer.length, 1u) != 0)
         return ash_expansion_oom(shell);
+    return true;
+}
+
+/* A trailing delimiter at word end is literal. With more unquoted text and
+ * no later backquote it is unmatched. Only use parts whose spelling survives;
+ * do not manufacture source from quote-removed words or formatted commands. */
+static bool ash_bash_backquote_tail(const struct ash_word* word, size_t start) {
+    for (size_t i = start; i < word->count; i++) {
+        const struct ash_word_part* part = &word->parts[i];
+        if (ash_word_part_is_quoted(part) || part->raw_source != NULL || (part->kind != ASH_WORD_TEXT && part->kind != ASH_WORD_PARAMETER && part->kind != ASH_WORD_ARITHMETIC))
+            return false;
+        const char* body = part->kind == ASH_WORD_ARITHMETIC && part->length >= 3u ? part->text + 3u : part->text;
+        if (strpbrk(part->text, "`'\"\\") != NULL || strstr(body, "$(") != NULL || strstr(body, "<(") != NULL || strstr(body, ">(") != NULL)
+            return false;
+    }
     return true;
 }
 
@@ -657,8 +672,8 @@ static bool ash_bash_colon_component(const struct ash_word* word, bool mixed, si
                 return false;
             if (slash != NULL) {
                 /* A command's printed spelling need not be its source. */
-                bool terminal_backquote = part->kind == ASH_WORD_BACKQUOTE && i + 1u == word->count && part->text[0] == '`' && part->text[part->length - 1u] == '`';
-                if (!terminal_backquote && part->kind != ASH_WORD_PARAMETER && part->kind != ASH_WORD_ARITHMETIC)
+                bool backquoted = part->kind == ASH_WORD_BACKQUOTE && part->text[0] == '`' && part->text[part->length - 1u] == '`' && ash_bash_backquote_tail(word, i + 1u);
+                if (!backquoted && part->kind != ASH_WORD_PARAMETER && part->kind != ASH_WORD_ARITHMETIC)
                     return false;
                 const char* command = strstr(part->text + 1u, "$(");
                 const char* backquote = strchr(part->text + 1u, '`');
@@ -1290,11 +1305,17 @@ static bool ash_operand_leading_tilde(struct ash_shell* shell, struct ash_operan
 }
 
 /* Resume the original word once the parts from the slash onward are spent. */
-static const struct ash_word_part* ash_operand_next_part(struct ash_operand_frame* frame, const struct ash_word* word, struct ash_word_part* suffix) {
+static const struct ash_word_part* ash_operand_next_part(struct ash_shell* shell, struct ash_operand_frame* frame, const struct ash_word* word, struct ash_word_part* suffix) {
     if (frame->suffix_index < frame->tilde_suffix.count) {
         const struct ash_word_part* part = &frame->tilde_suffix.parts[frame->suffix_index++];
-        if (frame->suffix_index == frame->tilde_suffix.count)
-            frame->index++;
+        if (frame->suffix_index == frame->tilde_suffix.count) {
+            bool backquoted = word->parts[frame->index++].kind == ASH_WORD_BACKQUOTE;
+            if (backquoted && frame->index < word->count) {
+                ash_diag_unmatched_backquote(shell, word, frame->index);
+                (void)ash_expansion_fail(shell, false);
+                return NULL;
+            }
+        }
         return part;
     }
     const struct ash_word_part* part = &word->parts[frame->index++];
@@ -1625,7 +1646,9 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             continue;
         }
         struct ash_word_part suffix;
-        const struct ash_word_part* part = ash_operand_next_part(frame, active_word, &suffix);
+        const struct ash_word_part* part = ash_operand_next_part(shell, frame, active_word, &suffix);
+        if (part == NULL)
+            goto fail;
         if (frame->colon_tildes && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
             struct ash_assignment_output destination = assignment_output;
             if (frame->capture_index != SIZE_MAX)
@@ -2535,7 +2558,9 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             continue;
         }
         struct ash_word_part suffix;
-        const struct ash_word_part* part = ash_operand_next_part(frame, active_word, &suffix);
+        const struct ash_word_part* part = ash_operand_next_part(shell, frame, active_word, &suffix);
+        if (part == NULL)
+            goto fail;
         if (frame->colon_tildes && part->kind == ASH_WORD_TEXT && !ash_word_part_is_quoted(part)) {
             if (!ash_expand_assignment_text(shell, frame, part, frame->index == active_word->count, &assignment_output))
                 goto fail;
