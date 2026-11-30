@@ -1334,7 +1334,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
             break;
         }
 
-        char ch = ash_lexer_peek(lexer, 0u);
+        char ch;
         if (frame == ASH_MATCH_DELIMITER) {
             struct ash_matched_document* document = active->delimiter;
             ash_lexer_skip_line_continuations(lexer);
