@@ -1420,7 +1420,9 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 ash_lexer_advance_logical_count(lexer, blank_width);
                 continue;
             }
-            if (ash_lexer_word_boundary(lexer) || (!document->word_started && ch == '#')) {
+            /* Leave the input owner's closing grave for its pending-document check. */
+            bool parent_close = ch == '`' && stack.frames[active->input_owner].kind == ASH_MATCH_BACKQUOTE;
+            if (parent_close || ash_lexer_word_boundary(lexer) || (!document->word_started && ch == '#')) {
                 if (!document->word_started) {
                     ash_lexer_fail(lexer, ASH_LEXER_ERROR, document->location, "expected here-document delimiter");
                     goto scanner_error;
