@@ -162,8 +162,8 @@ enum ash_operand_quote_mode {
     ASH_OPERAND_DOUBLE_QUOTED,
     ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES,
     ASH_OPERAND_BASH_DOUBLE_QUOTED,
-    /* The document matcher already established this scalar word's bounds. */
-    ASH_OPERAND_BASH_DOCUMENT_SCALAR,
+    /* The physical reference matcher already established this word's bounds. */
+    ASH_OPERAND_BASH_MATCHED_SCALAR,
     /* Outer quote removal exposes an unquoted pattern or diagnostic word. */
     ASH_OPERAND_BASH_DOCUMENT_UNQUOTED,
     /* A direct document diagnostic has ordinary quotes, not dollar-quotes. */

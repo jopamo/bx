@@ -1725,8 +1725,10 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         enum ash_matched_frame_kind nested;
         /* A Bash document expands arithmetic without first tokenizing it as
          * command input. Its $' does not introduce ANSI-C quote escapes. */
-        bool document_arithmetic = lexer->here_document_source && active->arithmetic_context && active->input_owner == SIZE_MAX;
-        if (ch == '$' && ash_lexer_dollar_frame(lexer, !active->parameter_double_quotes && !literal_arithmetic_quotes && !document_arithmetic, &nested)) {
+        bool document_body = lexer->here_document_source && active->input_owner == SIZE_MAX;
+        bool bash_parameter = frame == ASH_MATCH_PARAMETER && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
+        bool dollar_quotes = (!active->parameter_double_quotes || (bash_parameter && !document_body)) && !literal_arithmetic_quotes && !(document_body && active->arithmetic_context);
+        if (ch == '$' && ash_lexer_dollar_frame(lexer, dollar_quotes, &nested)) {
             if (ash_lexer_push_matched_frame(lexer, &stack, nested) != 0) {
                 goto out_of_memory;
             }
@@ -1742,10 +1744,9 @@ static enum ash_lexer_result ash_lexer_scan_matched(
             }
             continue;
         }
-        /* Apostrophes shield braces while matching a Bash document operand,
+        /* Apostrophes shield braces while matching a Bash parameter operand,
          * but are still data when the selected scalar word expands. */
-        bool document_parameter = frame == ASH_MATCH_PARAMETER && lexer->here_document_source && active->input_owner == SIZE_MAX && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
-        if (ch == '\'' && (!active->parameter_double_quotes || document_parameter) && !literal_arithmetic_quotes) {
+        if (ch == '\'' && (!active->parameter_double_quotes || bash_parameter) && !literal_arithmetic_quotes) {
             if (ash_lexer_push_matched_frame(
                     lexer,
                     &stack,
@@ -2580,8 +2581,8 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
     bool document_unquoted = mode == ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
     bool double_quoted = mode != ASH_OPERAND_UNQUOTED && mode != ASH_OPERAND_DOCUMENT_MESSAGE && !document_unquoted;
     bool backquote_escape_double_quote = mode == ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES;
-    bool document_scalar = mode == ASH_OPERAND_BASH_DOCUMENT_SCALAR;
-    bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED || document_scalar || document_unquoted;
+    bool matched_scalar = mode == ASH_OPERAND_BASH_MATCHED_SCALAR;
+    bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED || matched_scalar || document_unquoted;
     bool dollar_quotes = !double_quoted && !document_unquoted && mode != ASH_OPERAND_DOCUMENT_MESSAGE;
     bool inner_quote = bash_quotes && quotes != NULL && quotes->start;
     size_t raw_end = 0u;
@@ -2651,9 +2652,9 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
             return result;
         }
     }
-    /* A double quote protected by apostrophes during document matching
+    /* A double quote protected by apostrophes during delimiter matching
      * still participates in quote removal, even without a second one. */
-    if (!document_scalar && inner_quote != (bash_quotes && quotes != NULL && quotes->end)) {
+    if (!matched_scalar && inner_quote != (bash_quotes && quotes != NULL && quotes->end)) {
         return ash_lexer_fail(lexer, ASH_LEXER_INCOMPLETE, word->location, "unterminated double quote");
     }
     if (double_quoted && word->count == 0u && ash_word_append_span(word, ASH_WORD_TEXT, ASH_QUOTE_DOUBLE, word->location, "", 0u) != 0) {
