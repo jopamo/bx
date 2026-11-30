@@ -668,6 +668,7 @@ struct ash_matched_frame {
     struct ash_matched_document* last_document;
     struct ash_matched_document* delimiter;
     /* Indices survive frame-array relocation; delimiter frames borrow queue entries. */
+    size_t input_owner;
     size_t delimiter_owner;
     size_t capture_start;
     size_t capture_body_start;
@@ -712,19 +713,17 @@ static int ash_matched_stack_push(
     enum ash_matched_frame_kind kind
 ) {
     assert(kind >= ASH_MATCH_PARAMETER && kind < ASH_MATCH_COUNT);
-    bool comments_enabled =
-        kind == ASH_MATCH_COMMAND ||
-        kind == ASH_MATCH_PROCESS ||
-        kind == ASH_MATCH_BACKQUOTE;
+    bool owns_input = kind == ASH_MATCH_COMMAND || kind == ASH_MATCH_PROCESS || kind == ASH_MATCH_BACKQUOTE;
+    size_t input_owner = owns_input ? stack->count : SIZE_MAX;
+    bool comments_enabled = owns_input || kind == ASH_MATCH_CASE;
     bool arithmetic_context = kind == ASH_MATCH_ARITHMETIC;
     bool commands_enabled = kind == ASH_MATCH_COMMAND ||
         kind == ASH_MATCH_PROCESS || kind == ASH_MATCH_CASE;
-    if (kind == ASH_MATCH_CASE) {
-        comments_enabled = true;
-    }
     if (stack->count != 0u) {
         struct ash_matched_frame* parent =
             &stack->frames[stack->count - 1u];
+        if (!owns_input)
+            input_owner = parent->input_owner;
         if (kind == ASH_MATCH_PAREN) {
             arithmetic_context = parent->arithmetic_context;
             comments_enabled = parent->comments_enabled;
@@ -777,6 +776,7 @@ static int ash_matched_stack_push(
         .arithmetic_context = arithmetic_context,
         .word_start = true,
         .command_start = true,
+        .input_owner = input_owner,
         .delimiter_owner = SIZE_MAX,
     };
     return 0;
@@ -1083,16 +1083,6 @@ static enum ash_reserved_word ash_lexer_matched_reserved_word(const struct ash_l
 
 static bool ash_lexer_word_boundary(const struct ash_lexer* lexer);
 
-static size_t ash_matched_input_owner(const struct ash_matched_stack* stack) {
-    for (size_t i = stack->count; i != 0u; i--) {
-        enum ash_matched_frame_kind kind = stack->frames[i - 1u].kind;
-        if (kind == ASH_MATCH_COMMAND || kind == ASH_MATCH_PROCESS || kind == ASH_MATCH_BACKQUOTE) {
-            return i - 1u;
-        }
-    }
-    return SIZE_MAX;
-}
-
 static bool ash_matched_pop(struct ash_matched_stack* stack, const struct ash_lexer* lexer) {
     struct ash_matched_frame* frame = &stack->frames[stack->count - 1u];
     if (frame->capture_raw) {
@@ -1372,8 +1362,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         bool input_context = active->commands_enabled || (frame == ASH_MATCH_BACKQUOTE && active->backquote_quote == ASH_QUOTE_NONE);
         bool case_pattern = frame == ASH_MATCH_CASE && active->case_phase != ASH_MATCH_CASE_BODY;
         if (input_context && !case_pattern && (ch == '\n' || ch == '<')) {
-            size_t owner_index = ash_matched_input_owner(&stack);
-            struct ash_matched_frame* owner = owner_index == SIZE_MAX ? NULL : &stack.frames[owner_index];
+            struct ash_matched_frame* owner = active->input_owner == SIZE_MAX ? NULL : &stack.frames[active->input_owner];
             if (ch == '\n' && owner != NULL && owner->documents != NULL) {
                 (void)ash_lexer_advance(lexer);
                 enum ash_lexer_result result = ash_matched_read_documents(lexer, owner);
@@ -1734,7 +1723,10 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         }
 
         enum ash_matched_frame_kind nested;
-        if (ch == '$' && ash_lexer_dollar_frame(lexer, !active->parameter_double_quotes && !literal_arithmetic_quotes, &nested)) {
+        /* A Bash document expands arithmetic without first tokenizing it as
+         * command input. Its $' does not introduce ANSI-C quote escapes. */
+        bool document_arithmetic = lexer->here_document_source && active->arithmetic_context && active->input_owner == SIZE_MAX;
+        if (ch == '$' && ash_lexer_dollar_frame(lexer, !active->parameter_double_quotes && !literal_arithmetic_quotes && !document_arithmetic, &nested)) {
             if (ash_lexer_push_matched_frame(lexer, &stack, nested) != 0) {
                 goto out_of_memory;
             }
