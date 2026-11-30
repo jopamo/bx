@@ -647,7 +647,10 @@ static bool ash_bash_backquote_tail(const struct ash_word* word, size_t start) {
         if (ash_word_part_is_quoted(part) || part->raw_source != NULL || (part->kind != ASH_WORD_TEXT && part->kind != ASH_WORD_PARAMETER && part->kind != ASH_WORD_ARITHMETIC))
             return false;
         const char* body = part->kind == ASH_WORD_ARITHMETIC && part->length >= 3u ? part->text + 3u : part->text;
-        if (strpbrk(part->text, "`'\"\\") != NULL || strstr(body, "$(") != NULL || strstr(body, "<(") != NULL || strstr(body, ">(") != NULL)
+        /* Quotes inside a matched expansion are still source bytes. Dollar
+         * quotes, continued lines and command spellings may be normalized. */
+        if (strchr(body, '`') != NULL || (part->kind == ASH_WORD_TEXT && strpbrk(body, "'\"\\") != NULL) || strstr(body, "\\\n") != NULL || strstr(body, "$'") != NULL || strstr(body, "$\"") != NULL ||
+            strstr(body, "$(") != NULL || strstr(body, "<(") != NULL || strstr(body, ">(") != NULL)
             return false;
     }
     return true;
