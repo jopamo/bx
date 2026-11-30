@@ -1726,12 +1726,13 @@ static enum ash_lexer_result ash_lexer_scan_matched(
          * in expansion-only input do not introduce dollar quotes. */
         bool expansion_only = lexer->word_source != ASH_WORD_SOURCE_COMMAND && active->input_owner == SIZE_MAX;
         bool bash_parameter = frame == ASH_MATCH_PARAMETER && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
-        if (frame == ASH_MATCH_PARAMETER && ch == '$' && ash_lexer_starts_with(lexer, "$$")) {
-            /* Pair PID dollars before recognizing a dollar quote. Bash still
-             * matches the bounds of a following braced or parenthesized span. */
+        if ((active->commands_enabled || frame == ASH_MATCH_PARAMETER) && ch == '$' && ash_lexer_starts_with(lexer, "$$")) {
+            /* Both dollars belong to this word's PID expansion. Only a Bash
+             * parameter operand also balances a following ${ or $( span. */
             char next = bash_parameter ? ash_lexer_peek_logical(lexer, 2u) : '\0';
             if (next != '{' && next != '(') {
                 ash_lexer_advance_logical_count(lexer, 2u);
+                active->comment_eligible = false;
                 continue;
             }
         }
