@@ -865,15 +865,29 @@ static int ash_lexer_push_matched_frame(
     return 0;
 }
 
+/* For PID lookahead, a backquote removes one escape before a dollar.
+ * Keep the offset in physical bytes; the child still owns the actual decode. */
+static bool ash_matched_dollar_at(const struct ash_lexer* lexer, size_t* pos, bool backquote) {
+    char ch = ash_lexer_peek_logical_at(lexer, pos);
+    if (backquote && ch == '\\' && *pos + 1u < lexer->length && lexer->input[*pos + 1u] == '$')
+        ++*pos;
+    else if (ch != '$')
+        return false;
+    ++*pos;
+    return true;
+}
+
 /* The Bash quote matcher can balance a braced or parenthesized span even
  * after a PID. In other contexts the second dollar never opens a frame. */
-static bool ash_matched_take_pid(struct ash_lexer* lexer, bool balance_span) {
-    if (!ash_lexer_starts_with(lexer, "$$"))
+static bool ash_matched_take_pid(struct ash_lexer* lexer, bool balance_span, bool backquote) {
+    size_t pos = lexer->offset;
+    if (!ash_matched_dollar_at(lexer, &pos, backquote) || !ash_matched_dollar_at(lexer, &pos, backquote))
         return false;
-    char next = balance_span ? ash_lexer_peek_logical(lexer, 2u) : '\0';
+    size_t after = pos;
+    char next = balance_span ? ash_lexer_peek_logical_at(lexer, &after) : '\0';
     if (next == '{' || next == '(')
         return false;
-    ash_lexer_advance_logical_count(lexer, 2u);
+    ash_lexer_advance_count(lexer, pos - lexer->offset);
     return true;
 }
 
@@ -1283,7 +1297,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 continue;
             }
             document->word_started = true;
-            if (ch == '$' && ash_matched_take_pid(lexer, false)) {
+            if (ch == '$' && ash_matched_take_pid(lexer, false, false)) {
                 if (!bx_text_buffer_append_span(&document->delimiter, "$$", 2u))
                     goto out_of_memory;
                 continue;
@@ -1427,8 +1441,23 @@ static enum ash_lexer_result ash_lexer_scan_matched(
             }
         }
         if (frame == ASH_MATCH_BACKQUOTE) {
+            if (active->backquote_quote != ASH_QUOTE_SINGLE && (ch == '$' || ch == '\\') &&
+                ash_matched_take_pid(lexer, active->backquote_quote == ASH_QUOTE_DOUBLE && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES), true)) {
+                active->comment_eligible = false;
+                continue;
+            }
             if (ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0') {
+                bool child_escape = active->backquote_quote != ASH_QUOTE_SINGLE && ash_lexer_peek(lexer, 1u) == '\\';
                 ash_lexer_advance_count(lexer, 2u);
+                if (child_escape) {
+                    /* One backslash reaches the child. It can protect a
+                     * dollar or another surviving backslash from expansion. */
+                    size_t pos = lexer->offset;
+                    if (ash_matched_dollar_at(lexer, &pos, true))
+                        ash_lexer_advance_count(lexer, pos - lexer->offset);
+                    else if (lexer->length - pos >= 2u && memcmp(lexer->input + pos, "\\\\", 2u) == 0)
+                        ash_lexer_advance_count(lexer, pos + 2u - lexer->offset);
+                }
                 active->comment_eligible = false;
                 continue;
             }
@@ -1452,10 +1481,6 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 if (ch == '\'') {
                     active->backquote_quote = ASH_QUOTE_NONE;
                 }
-                continue;
-            }
-            if (ch == '$' && ash_matched_take_pid(lexer, active->backquote_quote == ASH_QUOTE_DOUBLE && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES))) {
-                active->comment_eligible = false;
                 continue;
             }
             if (active->backquote_quote == ASH_QUOTE_DOUBLE) {
@@ -1558,7 +1583,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 continue;
             }
 
-            if (ch == '$' && ash_matched_take_pid(lexer, delimiter_document == NULL && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES))) {
+            if (ch == '$' && ash_matched_take_pid(lexer, delimiter_document == NULL && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES), false)) {
                 if (delimiter_document != NULL && !bx_text_buffer_append_span(&delimiter_document->delimiter, "$$", 2u))
                     goto out_of_memory;
                 continue;
@@ -1752,7 +1777,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(
          * in expansion-only input do not introduce dollar quotes. */
         bool expansion_only = lexer->word_source != ASH_WORD_SOURCE_COMMAND && active->input_owner == SIZE_MAX;
         bool bash_parameter = frame == ASH_MATCH_PARAMETER && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
-        if ((active->commands_enabled || frame == ASH_MATCH_PARAMETER) && ch == '$' && ash_matched_take_pid(lexer, bash_parameter)) {
+        if ((active->commands_enabled || frame == ASH_MATCH_PARAMETER) && ch == '$' && ash_matched_take_pid(lexer, bash_parameter, false)) {
             active->comment_eligible = false;
             continue;
         }
