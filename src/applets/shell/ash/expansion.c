@@ -404,10 +404,6 @@ static bool ash_expand_parameter(struct ash_shell* shell, const struct ash_word_
     return ash_append_parameter_value(shell, output, value, input + start, position - start, false);
 }
 
-static bool ash_backquote_escape(char character, bool double_quote) {
-    return character == '$' || character == '`' || character == '\\' || character == '\n' || (double_quote && character == '"');
-}
-
 static bool ash_backquote_source(struct ash_shell* shell, const struct ash_word_part* part, const char** source, size_t* length, char** owned) {
     for (size_t i = 0u; i + 1u < *length; i++) {
         if ((*source)[i] != '\\' || !ash_backquote_escape((*source)[i + 1u], part->backquote_escape_double_quote)) {

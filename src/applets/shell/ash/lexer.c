@@ -656,6 +656,7 @@ struct ash_matched_frame {
     bool comments_enabled;
     bool comment_eligible;
     enum ash_quote_kind backquote_quote;
+    bool backquote_escape_double_quote;
     enum ash_operand_quote_mode parameter_mode;
     bool arithmetic_context;
     bool commands_enabled;
@@ -850,16 +851,22 @@ static int ash_lexer_push_matched_frame(
     enum ash_matched_frame_kind frame
 ) {
     enum ash_operand_quote_mode parameter_mode = ASH_OPERAND_UNQUOTED;
-    if (frame == ASH_MATCH_PARAMETER && stack->count != 0u) {
+    bool escape_double_quote = false;
+    if ((frame == ASH_MATCH_PARAMETER || frame == ASH_MATCH_BACKQUOTE) && stack->count != 0u) {
         const struct ash_matched_frame* parent = &stack->frames[stack->count - 1u];
-        bool quoted = parent->kind == ASH_MATCH_DOUBLE_QUOTE || parent->kind == ASH_MATCH_LOCALE_QUOTE || parent->backquote_quote == ASH_QUOTE_DOUBLE ||
-                      parent->parameter_mode == ASH_OPERAND_DOUBLE_QUOTED || parent->arithmetic_context;
-        parameter_mode = ash_lexer_parameter_mode(lexer, quoted, lexer->word_source != ASH_WORD_SOURCE_COMMAND && parent->input_owner == SIZE_MAX);
+        bool physical_quote = parent->kind == ASH_MATCH_DOUBLE_QUOTE || parent->kind == ASH_MATCH_LOCALE_QUOTE || parent->backquote_quote == ASH_QUOTE_DOUBLE;
+        bool quoted_operand = parent->parameter_mode == ASH_OPERAND_DOUBLE_QUOTED;
+        escape_double_quote = physical_quote || (quoted_operand && parent->backquote_escape_double_quote);
+        if (frame == ASH_MATCH_PARAMETER) {
+            bool quoted = physical_quote || quoted_operand || parent->arithmetic_context;
+            parameter_mode = ash_lexer_parameter_mode(lexer, quoted, lexer->word_source != ASH_WORD_SOURCE_COMMAND && parent->input_owner == SIZE_MAX);
+        }
     }
     if (ash_matched_stack_push(stack, frame) != 0) {
         return -1;
     }
     stack->frames[stack->count - 1u].parameter_mode = parameter_mode;
+    stack->frames[stack->count - 1u].backquote_escape_double_quote = escape_double_quote;
     for (size_t i = 0u; i < ash_matched_opener_length(frame); i++) {
         (void)ash_lexer_advance_logical(lexer);
     }
@@ -887,7 +894,7 @@ static void ash_matched_backquote_child_escape(struct ash_lexer* lexer, struct a
         /* Before an ordinary byte this slash survives too: only the slash
          * is quoted, not the following operator or word separator. */
         pos++;
-        if (pos < lexer->length && strchr("$`\\\"", lexer->input[pos]) != NULL)
+        if (pos < lexer->length && ash_backquote_escape(lexer->input[pos], active->backquote_escape_double_quote))
             pos++;
     }
     else if (next == '\n') {
@@ -1259,12 +1266,7 @@ out_of_memory:
  * stack makes nesting depth input-owned rather than C-stack-owned, while the
  * inline frame storage keeps the ordinary non-nested path allocation-free.
  */
-static enum ash_lexer_result ash_lexer_scan_matched(
-    struct ash_lexer* lexer,
-    struct ash_word* word,
-    enum ash_quote_kind quote,
-    enum ash_matched_frame_kind root
-) {
+static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, struct ash_word* word, enum ash_quote_kind quote, enum ash_matched_frame_kind root, bool backquote_escape_double_quote) {
     assert(root == ASH_MATCH_PARAMETER || root == ASH_MATCH_COMMAND || root == ASH_MATCH_ARITHMETIC || root == ASH_MATCH_PROCESS || root == ASH_MATCH_BACKQUOTE ||
            (word == NULL && (root == ASH_MATCH_SINGLE_QUOTE || root == ASH_MATCH_DOUBLE_QUOTE || root == ASH_MATCH_LOCALE_QUOTE || root == ASH_MATCH_ANSI_C_QUOTE)));
     struct ash_source_location location =
@@ -1284,6 +1286,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         );
     }
     stack.frames[0].parameter_mode = parameter_mode;
+    stack.frames[0].backquote_escape_double_quote = backquote_escape_double_quote;
     size_t body_start = lexer->offset;
     size_t body_end = body_start;
     enum ash_lexer_result scanner_result = ASH_LEXER_ERROR;
@@ -1486,6 +1489,10 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 }
                 else
                     (void)ash_lexer_advance(lexer);
+                continue;
+            }
+            if (ch == '\\' && ash_lexer_peek(lexer, 1u) == '"' && active->backquote_escape_double_quote) {
+                (void)ash_lexer_advance(lexer); /* The quote itself reaches the child. */
                 continue;
             }
             if (ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0') {
@@ -1934,6 +1941,8 @@ static enum ash_lexer_result ash_lexer_scan_matched(
             "out of memory"
         );
     }
+    if (word != NULL && (root == ASH_MATCH_BACKQUOTE || root == ASH_MATCH_PARAMETER))
+        word->parts[word->count - 1u].backquote_escape_double_quote = backquote_escape_double_quote;
     return ASH_LEXER_TOKEN;
 
 out_of_memory:
@@ -1982,7 +1991,7 @@ static bool ash_quoted_operand_escapes(bool inner_quote, char next) {
  * its spelling survives the enclosing quote removal, including its quotes. */
 static enum ash_lexer_result ash_lexer_document_raw_end(struct ash_lexer* lexer, enum ash_quote_kind quote, enum ash_matched_frame_kind nested, size_t* end) {
     struct ash_lexer span = *lexer;
-    enum ash_lexer_result result = ash_lexer_scan_matched(&span, NULL, quote, nested);
+    enum ash_lexer_result result = ash_lexer_scan_matched(&span, NULL, quote, nested, false);
     if (result != ASH_LEXER_TOKEN || span.position_overflow) {
         *lexer = span;
         return span.position_overflow ? ASH_LEXER_ERROR : result;
@@ -2056,7 +2065,7 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
             enum ash_matched_frame_kind nested = ASH_MATCH_BACKQUOTE;
             if ((ch == '$' && ash_lexer_dollar_frame(lexer, false, &nested)) || ch == '`') {
                 if (delimiter_quote != ASH_QUOTE_SINGLE) {
-                    enum ash_lexer_result result = ash_lexer_scan_matched(lexer, NULL, operand_quote, nested);
+                    enum ash_lexer_result result = ash_lexer_scan_matched(lexer, NULL, operand_quote, nested, false);
                     if (result != ASH_LEXER_TOKEN)
                         return result;
                     continue;
@@ -2117,27 +2126,13 @@ static enum ash_lexer_result ash_lexer_probe_braced_reference(struct ash_lexer* 
 
 static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, struct ash_word* word, enum ash_quote_kind quote, bool backquote_escape_double_quote, bool* operand_inner_quote) {
     if (ash_lexer_starts_with(lexer, "${")) {
-        enum ash_lexer_result result = ash_lexer_scan_matched(lexer, word, quote, ASH_MATCH_PARAMETER);
-        if (result == ASH_LEXER_TOKEN) {
-            word->parts[word->count - 1u].backquote_escape_double_quote = backquote_escape_double_quote;
-        }
-        return result;
+        return ash_lexer_scan_matched(lexer, word, quote, ASH_MATCH_PARAMETER, backquote_escape_double_quote);
     }
     if (ash_lexer_starts_with(lexer, "$((")) {
-        return ash_lexer_scan_matched(
-            lexer,
-            word,
-            quote,
-            ASH_MATCH_ARITHMETIC
-        );
+        return ash_lexer_scan_matched(lexer, word, quote, ASH_MATCH_ARITHMETIC, false);
     }
     if (ash_lexer_starts_with(lexer, "$(")) {
-        return ash_lexer_scan_matched(
-            lexer,
-            word,
-            quote,
-            ASH_MATCH_COMMAND
-        );
+        return ash_lexer_scan_matched(lexer, word, quote, ASH_MATCH_COMMAND, false);
     }
 
     struct ash_source_location location =
@@ -2465,16 +2460,10 @@ static enum ash_lexer_result ash_lexer_scan_double_quote(struct ash_lexer* lexer
             continue;
         }
         if (ch == '`') {
-            enum ash_lexer_result result = ash_lexer_scan_matched(
-                lexer,
-                word,
-                quote,
-                ASH_MATCH_BACKQUOTE
-            );
+            enum ash_lexer_result result = ash_lexer_scan_matched(lexer, word, quote, ASH_MATCH_BACKQUOTE, delimited || here_document || inner_quote);
             if (result != ASH_LEXER_TOKEN) {
                 return result;
             }
-            word->parts[word->count - 1u].backquote_escape_double_quote = delimited || here_document || inner_quote;
             produced_part = true;
             continue;
         }
@@ -2705,10 +2694,7 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_parts(struct ash_l
                 ash_lexer_scan_dollar(lexer, word, double_quoted ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE, backquote_escape_double_quote, bash_quotes && lexer->offset >= raw_end ? &inner_quote : NULL);
         }
         else if (ch == '`') {
-            result = ash_lexer_scan_matched(lexer, word, double_quoted ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE, ASH_MATCH_BACKQUOTE);
-            if (result == ASH_LEXER_TOKEN) {
-                word->parts[word->count - 1u].backquote_escape_double_quote = backquote_escape_double_quote;
-            }
+            result = ash_lexer_scan_matched(lexer, word, double_quoted ? ASH_QUOTE_DOUBLE : ASH_QUOTE_NONE, ASH_MATCH_BACKQUOTE, backquote_escape_double_quote);
         }
         else {
             struct ash_source_location location = ash_lexer_current_location(lexer);
@@ -2786,7 +2772,7 @@ static enum ash_lexer_result ash_lexer_prepare_scalar(struct ash_lexer* cursor, 
             }
             continue;
         }
-        enum ash_lexer_result result = ash_lexer_scan_matched(cursor, NULL, ASH_QUOTE_DOUBLE, frame);
+        enum ash_lexer_result result = ash_lexer_scan_matched(cursor, NULL, ASH_QUOTE_DOUBLE, frame, false);
         if (result != ASH_LEXER_TOKEN)
             return result;
     }
@@ -2926,20 +2912,10 @@ static enum ash_lexer_result ash_lexer_scan_extglob(
             result = ash_lexer_scan_dollar(lexer, word, ASH_QUOTE_NONE, false, NULL);
         }
         else if (ch == '`') {
-            result = ash_lexer_scan_matched(
-                lexer,
-                word,
-                ASH_QUOTE_NONE,
-                ASH_MATCH_BACKQUOTE
-            );
+            result = ash_lexer_scan_matched(lexer, word, ASH_QUOTE_NONE, ASH_MATCH_BACKQUOTE, false);
         }
         else if (ash_lexer_starts_process_substitution(lexer)) {
-            result = ash_lexer_scan_matched(
-                lexer,
-                word,
-                ASH_QUOTE_NONE,
-                ASH_MATCH_PROCESS
-            );
+            result = ash_lexer_scan_matched(lexer, word, ASH_QUOTE_NONE, ASH_MATCH_PROCESS, false);
         }
         else {
             struct ash_source_location location =
@@ -3032,20 +3008,10 @@ static enum ash_lexer_result ash_lexer_scan_word(
             result = ash_lexer_scan_dollar(lexer, &token->word, ASH_QUOTE_NONE, false, NULL);
         }
         else if (ch == '`') {
-            result = ash_lexer_scan_matched(
-                lexer,
-                &token->word,
-                ASH_QUOTE_NONE,
-                ASH_MATCH_BACKQUOTE
-            );
+            result = ash_lexer_scan_matched(lexer, &token->word, ASH_QUOTE_NONE, ASH_MATCH_BACKQUOTE, false);
         }
         else if (!lexer->regex_operand && ash_lexer_starts_process_substitution(lexer)) {
-            result = ash_lexer_scan_matched(
-                lexer,
-                &token->word,
-                ASH_QUOTE_NONE,
-                ASH_MATCH_PROCESS
-            );
+            result = ash_lexer_scan_matched(lexer, &token->word, ASH_QUOTE_NONE, ASH_MATCH_PROCESS, false);
         }
         else if (!lexer->regex_operand && ash_lexer_starts_extglob(lexer)) {
             result = ash_lexer_scan_extglob(
