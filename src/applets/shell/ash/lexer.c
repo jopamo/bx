@@ -404,7 +404,28 @@ static enum ash_lexer_result ash_lexer_locale_leave(struct ash_lexer* lexer, loc
     return result;
 }
 
-static const struct ash_operator* ash_lexer_operator(const struct ash_lexer* lexer) {
+/* Look through both continuation layers without committing the cursor. Two
+ * source backslashes leave one child backslash, whose newline can itself
+ * follow continuations removed by the outer backquote. */
+static char ash_matched_peek_joined_at(const struct ash_lexer* lexer, size_t* position, bool backquote) {
+    bool strip_tabs = false;
+    for (;;) {
+        char byte = ash_lexer_peek_logical_at(lexer, position);
+        if (strip_tabs && byte == '\t') {
+            ++*position;
+            continue;
+        }
+        if (!backquote || byte != '\\' || lexer->length - *position < 2u || lexer->input[*position + 1u] != '\\')
+            return byte;
+        size_t next = *position + 2u;
+        if (ash_lexer_peek_logical_at(lexer, &next) != '\n')
+            return byte;
+        *position = next + 1u;
+        strip_tabs = lexer->word_source == ASH_WORD_SOURCE_DOCUMENT && lexer->here_document_strip_tabs;
+    }
+}
+
+static const struct ash_operator* ash_lexer_match_operator(const struct ash_lexer* lexer, bool backquote, size_t* end) {
     const struct ash_operator* longest = NULL;
     for (size_t i = 0u;
          i < sizeof(ash_operators) / sizeof(ash_operators[0]);
@@ -417,17 +438,25 @@ static const struct ash_operator* ash_lexer_operator(const struct ash_lexer* lex
             continue;
         }
         bool matches = true;
+        size_t position = lexer->offset;
         for (size_t j = 0u; j < candidate->length; j++) {
-            if (ash_lexer_peek_logical(lexer, j) != candidate->text[j]) {
+            if (ash_matched_peek_joined_at(lexer, &position, backquote) != candidate->text[j]) {
                 matches = false;
                 break;
             }
+            position++;
         }
         if (matches) {
             longest = candidate;
+            if (end != NULL)
+                *end = position;
         }
     }
     return longest;
+}
+
+static const struct ash_operator* ash_lexer_operator(const struct ash_lexer* lexer) {
+    return ash_lexer_match_operator(lexer, false, NULL);
 }
 
 static bool ash_operator_kind_can_extend(enum ash_token_kind kind, const struct ash_lexer_options* options) {
@@ -1538,11 +1567,10 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 active->comment_eligible = true;
                 continue;
             }
-            const struct ash_operator* operator = ch == '<' ? ash_lexer_operator(lexer) : NULL;
+            size_t operator_end = lexer->offset;
+            const struct ash_operator* operator = ch == '<' ? ash_lexer_match_operator(lexer, active->backquote_owner != SIZE_MAX, &operator_end) : NULL;
             if (operator != NULL && operator->kind == ASH_TOKEN_TLESS) {
-                for (size_t i = 0u; i < operator->length; i++) {
-                    (void)ash_lexer_advance_logical(lexer);
-                }
+                ash_lexer_advance_count(lexer, operator_end - lexer->offset);
                 continue;
             }
             if (owner != NULL && operator != NULL && (operator->kind == ASH_TOKEN_DLESS || operator->kind == ASH_TOKEN_DLESS_DASH)) {
@@ -1560,9 +1588,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                     owner->last_document->next = document;
                 }
                 owner->last_document = document;
-                for (size_t i = 0u; i < operator->length; i++) {
-                    (void)ash_lexer_advance_logical(lexer);
-                }
+                ash_lexer_advance_count(lexer, operator_end - lexer->offset);
                 if (ash_matched_stack_push(&stack, ASH_MATCH_DELIMITER) != 0) {
                     goto out_of_memory;
                 }
