@@ -405,31 +405,15 @@ static bool ash_expand_parameter(struct ash_shell* shell, const struct ash_word_
 }
 
 static bool ash_backquote_source(struct ash_shell* shell, const struct ash_word_part* part, const char** source, size_t* length, char** owned) {
-    for (size_t i = 0u; i + 1u < *length; i++) {
-        if ((*source)[i] != '\\' || !ash_backquote_escape((*source)[i + 1u], part->backquote_escape_double_quote)) {
-            continue;
-        }
-        *owned = malloc(*length + 1u);
-        if (*owned == NULL) {
-            return ash_expansion_oom(shell);
-        }
-        memcpy(*owned, *source, i);
-        size_t written = i;
-        while (i < *length) {
-            char character = (*source)[i++];
-            if (character == '\\' && i < *length && ash_backquote_escape((*source)[i], part->backquote_escape_double_quote)) {
-                character = (*source)[i++];
-                if (character == '\n') {
-                    continue;
-                }
-            }
-            (*owned)[written++] = character;
-        }
-        (*owned)[written] = '\0';
-        *source = *owned;
-        *length = written;
+    size_t first = ash_backquote_first_escape(*source, *length, part->backquote_escape_double_quote);
+    if (first == *length)
         return true;
-    }
+    *owned = malloc(*length + 1u);
+    if (*owned == NULL)
+        return ash_expansion_oom(shell);
+    memcpy(*owned, *source, *length);
+    *length = ash_backquote_decode(*owned, *length, first, part->backquote_escape_double_quote);
+    *source = *owned;
     return true;
 }
 

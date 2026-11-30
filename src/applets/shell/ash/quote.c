@@ -4,6 +4,29 @@
 #include "applets/shell/ash/quote.h"
 #include "lib/text_buffer.h"
 
+size_t ash_backquote_first_escape(const char* source, size_t length, bool double_quote) {
+    for (size_t i = 0u; i + 1u < length; i++) {
+        if (source[i] == '\\' && ash_backquote_escape(source[i + 1u], double_quote))
+            return i;
+    }
+    return length;
+}
+
+size_t ash_backquote_decode(char* source, size_t length, size_t first_escape, bool double_quote) {
+    size_t written = first_escape;
+    for (size_t i = first_escape; i < length;) {
+        char byte = source[i++];
+        if (byte == '\\' && i < length && ash_backquote_escape(source[i], double_quote)) {
+            byte = source[i++];
+            if (byte == '\n')
+                continue;
+        }
+        source[written++] = byte;
+    }
+    source[written] = '\0';
+    return written;
+}
+
 static int ash_hex_value(unsigned char character) {
     if (character >= '0' && character <= '9') {
         return (int)(character - '0');

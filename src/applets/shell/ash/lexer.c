@@ -1200,7 +1200,16 @@ static bool ash_matched_append_delimiter_span(struct ash_lexer* lexer, struct bx
     return appended;
 }
 
-static enum ash_lexer_result ash_matched_read_documents(struct ash_lexer* lexer, struct ash_matched_frame* owner) {
+static enum ash_lexer_result ash_matched_read_documents(struct ash_lexer* lexer, struct ash_matched_stack* stack, size_t input_owner) {
+    struct ash_matched_frame* owner = &stack->frames[input_owner];
+    const struct ash_matched_frame* backquote = NULL;
+    for (size_t i = input_owner + 1u; i > 0u; i--) {
+        if (stack->frames[i - 1u].kind == ASH_MATCH_BACKQUOTE) {
+            backquote = &stack->frames[i - 1u];
+            break;
+        }
+    }
+    struct bx_text_buffer decoded_line = {0};
     struct bx_text_buffer logical_line;
     bx_text_buffer_init(&logical_line);
     struct bx_text_buffer outer_line = {0};
@@ -1227,8 +1236,27 @@ static enum ash_lexer_result ash_matched_read_documents(struct ash_lexer* lexer,
                 physical = outer_line.data;
                 length = outer_line.length;
             }
+            /* Match the bytes the child will parse, after any containing
+             * document normalization and before the child heredoc's folding. */
+            if (backquote != NULL) {
+                size_t first = ash_backquote_first_escape(physical, length, backquote->backquote_escape_double_quote);
+                if (first != length || decoded_line.length != 0u) {
+                    size_t prefix = decoded_line.length;
+                    if (!bx_text_buffer_append_span(&decoded_line, physical, length))
+                        goto out_of_memory;
+                    if (first != length)
+                        decoded_line.length = prefix + ash_backquote_decode(decoded_line.data + prefix, length, first, backquote->backquote_escape_double_quote);
+                    physical = decoded_line.data;
+                    length = decoded_line.length;
+                    if (!ash_lexer_at_end(lexer) && (length == 0u || physical[length - 1u] != '\n')) {
+                        bx_text_buffer_clear(&outer_line);
+                        continue;
+                    }
+                }
+            }
             enum ash_here_document_line_result result =
                 ash_here_document_match_line(&logical_line, physical, length, document->delimiter.data, document->delimiter.length, document->quoted, document->strip_tabs);
+            bx_text_buffer_clear(&decoded_line);
             bx_text_buffer_clear(&outer_line);
             if (result == ASH_HERE_DOCUMENT_LINE_ERROR) {
                 goto out_of_memory;
@@ -1241,6 +1269,7 @@ static enum ash_lexer_result ash_matched_read_documents(struct ash_lexer* lexer,
         if (!matched) {
             bx_text_buffer_destroy(&logical_line);
             bx_text_buffer_destroy(&outer_line);
+            bx_text_buffer_destroy(&decoded_line);
             return ash_lexer_fail(lexer, ASH_LEXER_INCOMPLETE, document->location, "here-document delimited by end-of-file");
         }
         owner->documents = document->next;
@@ -1252,10 +1281,12 @@ static enum ash_lexer_result ash_matched_read_documents(struct ash_lexer* lexer,
     }
     bx_text_buffer_destroy(&logical_line);
     bx_text_buffer_destroy(&outer_line);
+    bx_text_buffer_destroy(&decoded_line);
     return ASH_LEXER_TOKEN;
 out_of_memory:
     bx_text_buffer_destroy(&logical_line);
     bx_text_buffer_destroy(&outer_line);
+    bx_text_buffer_destroy(&decoded_line);
     return ash_lexer_fail(lexer, ASH_LEXER_ERROR, owner->documents->location, "out of memory");
 }
 
@@ -1428,7 +1459,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
             struct ash_matched_frame* owner = active->input_owner == SIZE_MAX ? NULL : &stack.frames[active->input_owner];
             if (ch == '\n' && owner != NULL && owner->documents != NULL) {
                 (void)ash_lexer_advance(lexer);
-                enum ash_lexer_result result = ash_matched_read_documents(lexer, owner);
+                enum ash_lexer_result result = ash_matched_read_documents(lexer, &stack, active->input_owner);
                 if (result != ASH_LEXER_TOKEN) {
                     scanner_result = result;
                     goto scanner_error;
