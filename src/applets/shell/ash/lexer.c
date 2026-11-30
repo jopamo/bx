@@ -1454,6 +1454,10 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 }
                 continue;
             }
+            if (ch == '$' && ash_matched_take_pid(lexer, active->backquote_quote == ASH_QUOTE_DOUBLE && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES))) {
+                active->comment_eligible = false;
+                continue;
+            }
             if (active->backquote_quote == ASH_QUOTE_DOUBLE) {
                 if (ch == '"') {
                     active->backquote_quote = ASH_QUOTE_NONE;
