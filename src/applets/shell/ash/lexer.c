@@ -1655,13 +1655,26 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
             continue;
         }
 
+        const struct ash_matched_frame* backquote = ash_matched_enclosing_backquote(&stack, stack.count - 1u);
+        if (backquote != NULL && ch == '\\') {
+            char next = ash_lexer_peek(lexer, 1u);
+            if (next == '$' || (next == '"' && backquote->backquote_escape_double_quote)) {
+                /* Dispatch the exposed child syntax at its physical offset. */
+                (void)ash_lexer_advance(lexer);
+                ch = next;
+            }
+        }
         if (frame == ASH_MATCH_DOUBLE_QUOTE ||
             frame == ASH_MATCH_LOCALE_QUOTE) {
             struct ash_matched_document* delimiter_document = active->delimiter_owner == SIZE_MAX ? NULL : stack.frames[active->delimiter_owner].delimiter;
             if (ch == '\\') {
                 if (delimiter_document != NULL) {
-                    if (!ash_matched_delimiter_escape(lexer, delimiter_document, ash_matched_enclosing_backquote(&stack, active->delimiter_owner), true))
+                    if (!ash_matched_delimiter_escape(lexer, delimiter_document, backquote, true))
                         goto out_of_memory;
+                }
+                else if (backquote != NULL && ash_lexer_peek(lexer, 1u) == '\\') {
+                    ash_lexer_advance_count(lexer, 2u);
+                    (void)ash_matched_backquote_child_escape(lexer, true, backquote->backquote_escape_double_quote);
                 }
                 else {
                     char next = ash_lexer_peek(lexer, 1u);
@@ -1677,8 +1690,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 continue;
             }
 
-            if (ch == '$' && ash_matched_take_pid(lexer, delimiter_document == NULL && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES),
-                                                  delimiter_document != NULL && active->backquote_owner != SIZE_MAX)) {
+            if (ch == '$' && ash_matched_take_pid(lexer, delimiter_document == NULL && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES), backquote != NULL)) {
                 if (delimiter_document != NULL && !bx_text_buffer_append_span(&delimiter_document->delimiter, "$$", 2u))
                     goto out_of_memory;
                 continue;
@@ -1708,6 +1720,16 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
 
         bool literal_arithmetic_quotes = active->arithmetic_context && !(lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
         if (ch == '\\') {
+            if (backquote != NULL && ash_lexer_peek(lexer, 1u) == '\\') {
+                ash_lexer_advance_count(lexer, 2u);
+                if (!ash_matched_backquote_child_escape(lexer, literal_arithmetic_quotes, backquote->backquote_escape_double_quote))
+                    continue;
+            }
+            else {
+                (void)ash_lexer_advance(lexer);
+                if (!ash_lexer_at_end(lexer) && (!literal_arithmetic_quotes || strchr("$`\"\\\n", ash_lexer_peek(lexer, 0u)) != NULL))
+                    (void)ash_lexer_advance(lexer);
+            }
             if (active->commands_enabled) {
                 active->word_start = false;
                 active->command_start = false;
@@ -1715,10 +1737,6 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                     active->case_phase == ASH_MATCH_CASE_SUBJECT) {
                     active->case_subject_seen = true;
                 }
-            }
-            (void)ash_lexer_advance(lexer);
-            if (!ash_lexer_at_end(lexer) && (!literal_arithmetic_quotes || strchr("$`\"\\\n", ash_lexer_peek(lexer, 0u)) != NULL)) {
-                (void)ash_lexer_advance(lexer);
             }
             if (active->comments_enabled) {
                 active->comment_eligible = false;
@@ -1872,7 +1890,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
          * in expansion-only input do not introduce dollar quotes. */
         bool expansion_only = lexer->word_source != ASH_WORD_SOURCE_COMMAND && active->input_owner == SIZE_MAX;
         bool bash_parameter = frame == ASH_MATCH_PARAMETER && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
-        if ((active->commands_enabled || frame == ASH_MATCH_PARAMETER) && ch == '$' && ash_matched_take_pid(lexer, bash_parameter, false)) {
+        if ((active->commands_enabled || frame == ASH_MATCH_PARAMETER) && ch == '$' && ash_matched_take_pid(lexer, bash_parameter, backquote != NULL)) {
             active->comment_eligible = false;
             continue;
         }
