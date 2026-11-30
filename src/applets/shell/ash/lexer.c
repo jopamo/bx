@@ -271,7 +271,8 @@ static void ash_lexer_skip_comment(struct ash_lexer* lexer) {
 /*
  * Legacy backquotes close on an unescaped backquote even when that byte is in
  * text the nested command will later discard as a comment. Stop there rather
- * than skipping to newline; all other comment bytes are lexically inert.
+ * than skipping to newline. An outer backslash-newline disappears before
+ * the child reads the comment, so it cannot end the comment either.
  */
 static void ash_lexer_skip_backquote_comment(
     struct ash_lexer* lexer
@@ -282,9 +283,7 @@ static void ash_lexer_skip_backquote_comment(
         if (ch == '\n' || ch == '`') {
             return;
         }
-        if (ch == '\\' &&
-            ash_lexer_peek(lexer, 1u) != '\0' &&
-            ash_lexer_peek(lexer, 1u) != '\n') {
+        if (ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0') {
             ash_lexer_advance_count(lexer, 2u);
         }
         else {
