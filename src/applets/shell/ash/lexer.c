@@ -877,6 +877,28 @@ static bool ash_matched_dollar_at(const struct ash_lexer* lexer, size_t* pos, bo
     return true;
 }
 
+/* A pair of source backslashes has left one backslash for the child.
+ * Match its operand without consuming an outer backquote terminator. */
+static void ash_matched_backquote_child_escape(struct ash_lexer* lexer, struct ash_matched_frame* active) {
+    size_t pos = lexer->offset;
+    char next = ash_lexer_peek_logical_at(lexer, &pos);
+    if (next == '\\') {
+        /* Before an ordinary byte this slash survives too: only the slash
+         * is quoted, not the following operator or word separator. */
+        pos++;
+        if (pos < lexer->length && strchr("$`\\\"", lexer->input[pos]) != NULL)
+            pos++;
+    }
+    else if (next == '\n') {
+        ash_lexer_advance_count(lexer, pos + 1u - lexer->offset);
+        return; /* A line continuation preserves comment eligibility. */
+    }
+    else if (next != '\0' && next != '`' && (active->backquote_quote == ASH_QUOTE_NONE || next == '$' || next == '"'))
+        pos++;
+    ash_lexer_advance_count(lexer, pos - lexer->offset);
+    active->comment_eligible = false;
+}
+
 /* The Bash quote matcher can balance a braced or parenthesized span even
  * after a PID. In other contexts the second dollar never opens a frame. */
 static bool ash_matched_take_pid(struct ash_lexer* lexer, bool balance_span, bool backquote) {
@@ -1449,16 +1471,10 @@ static enum ash_lexer_result ash_lexer_scan_matched(
             if (ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0') {
                 bool child_escape = active->backquote_quote != ASH_QUOTE_SINGLE && ash_lexer_peek(lexer, 1u) == '\\';
                 ash_lexer_advance_count(lexer, 2u);
-                if (child_escape) {
-                    /* One backslash reaches the child. It can protect a
-                     * dollar or another surviving backslash from expansion. */
-                    size_t pos = lexer->offset;
-                    if (ash_matched_dollar_at(lexer, &pos, true))
-                        ash_lexer_advance_count(lexer, pos - lexer->offset);
-                    else if (lexer->length - pos >= 2u && memcmp(lexer->input + pos, "\\\\", 2u) == 0)
-                        ash_lexer_advance_count(lexer, pos + 2u - lexer->offset);
-                }
-                active->comment_eligible = false;
+                if (child_escape)
+                    ash_matched_backquote_child_escape(lexer, active);
+                else
+                    active->comment_eligible = false;
                 continue;
             }
             if (ch == '`') {
