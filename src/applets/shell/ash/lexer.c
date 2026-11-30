@@ -852,7 +852,8 @@ static int ash_lexer_push_matched_frame(
     enum ash_operand_quote_mode parameter_mode = ASH_OPERAND_UNQUOTED;
     if (frame == ASH_MATCH_PARAMETER && stack->count != 0u) {
         const struct ash_matched_frame* parent = &stack->frames[stack->count - 1u];
-        bool quoted = parent->kind == ASH_MATCH_DOUBLE_QUOTE || parent->kind == ASH_MATCH_LOCALE_QUOTE || parent->parameter_mode == ASH_OPERAND_DOUBLE_QUOTED || parent->arithmetic_context;
+        bool quoted = parent->kind == ASH_MATCH_DOUBLE_QUOTE || parent->kind == ASH_MATCH_LOCALE_QUOTE || parent->backquote_quote == ASH_QUOTE_DOUBLE ||
+                      parent->parameter_mode == ASH_OPERAND_DOUBLE_QUOTED || parent->arithmetic_context;
         parameter_mode = ash_lexer_parameter_mode(lexer, quoted, lexer->word_source != ASH_WORD_SOURCE_COMMAND && parent->input_owner == SIZE_MAX);
     }
     if (ash_matched_stack_push(stack, frame) != 0) {
@@ -1463,9 +1464,22 @@ static enum ash_lexer_result ash_lexer_scan_matched(
             }
         }
         if (frame == ASH_MATCH_BACKQUOTE) {
-            if (active->backquote_quote != ASH_QUOTE_SINGLE && (ch == '$' || ch == '\\') &&
-                ash_matched_take_pid(lexer, active->backquote_quote == ASH_QUOTE_DOUBLE && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES), true)) {
+            if (active->backquote_quote != ASH_QUOTE_SINGLE && (ch == '$' || (ch == '\\' && ash_lexer_peek(lexer, 1u) == '$'))) {
+                bool bash_quotes = (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES) != 0u;
                 active->comment_eligible = false;
+                if (ash_matched_take_pid(lexer, active->backquote_quote == ASH_QUOTE_DOUBLE && bash_quotes, true))
+                    continue;
+                /* POSIX matching checks the exposed opener even in skipped
+                 * operands. Bash leaves escaped-dollar syntax to the child. */
+                if (ch == '\\')
+                    (void)ash_lexer_advance(lexer);
+                enum ash_matched_frame_kind nested;
+                if ((ch == '$' || !bash_quotes) && ash_lexer_dollar_frame(lexer, false, &nested)) {
+                    if (ash_lexer_push_matched_frame(lexer, &stack, nested) != 0)
+                        goto out_of_memory;
+                }
+                else
+                    (void)ash_lexer_advance(lexer);
                 continue;
             }
             if (ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0') {
@@ -1500,23 +1514,8 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 continue;
             }
             if (active->backquote_quote == ASH_QUOTE_DOUBLE) {
-                if (ch == '"') {
+                if (ch == '"')
                     active->backquote_quote = ASH_QUOTE_NONE;
-                    (void)ash_lexer_advance(lexer);
-                    continue;
-                }
-                enum ash_matched_frame_kind nested;
-                if (ch == '$' &&
-                    ash_lexer_dollar_frame(lexer, false, &nested)) {
-                    if (ash_lexer_push_matched_frame(
-                            lexer,
-                            &stack,
-                            nested
-                        ) != 0) {
-                        goto out_of_memory;
-                    }
-                    continue;
-                }
                 (void)ash_lexer_advance(lexer);
                 continue;
             }
@@ -1537,18 +1536,6 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 continue;
             }
 
-            enum ash_matched_frame_kind nested;
-            if (ch == '$' &&
-                ash_lexer_dollar_frame(lexer, false, &nested)) {
-                if (ash_lexer_push_matched_frame(
-                        lexer,
-                        &stack,
-                        nested
-                    ) != 0) {
-                    goto out_of_memory;
-                }
-                continue;
-            }
             if (ash_lexer_starts_process_substitution(lexer)) {
                 if (ash_lexer_push_matched_frame(
                         lexer,
