@@ -622,7 +622,10 @@ static bool ash_scan_operand_span(struct ash_shell* shell, const struct ash_word
         ash_diag_expansion(shell, "parameter operand source position overflow");
         return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
-    lexer.length = end;
+    /* A terminal backquote split by a tilde slash has a literal opener.
+     * Keep its paired delimiter out of the operand scanner too. */
+    bool literal_close = part->kind == ASH_WORD_BACKQUOTE;
+    lexer.length = end - literal_close;
     if (ash_lexer_scan_parameter_operand(&lexer, word, mode, &part->operand_quotes) != ASH_LEXER_TOKEN) {
         if (lexer.error != NULL && strcmp(lexer.error, "out of memory") == 0) {
             return ash_expansion_oom(shell);
@@ -630,6 +633,8 @@ static bool ash_scan_operand_span(struct ash_shell* shell, const struct ash_word
         ash_diag_parse(shell, lexer.error_location, "%s", lexer.error != NULL ? lexer.error : "invalid parameter operand");
         return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
     }
+    if (literal_close && ash_word_add_part(word, ASH_WORD_TEXT, ASH_QUOTE_NONE, ash_lexer_current_location(&lexer), source + lexer.length, 1u) != 0)
+        return ash_expansion_oom(shell);
     return true;
 }
 
@@ -651,12 +656,12 @@ static bool ash_bash_colon_component(const struct ash_word* word, bool mixed, si
             if (quote != NULL && (slash == NULL || quote < slash))
                 return false;
             if (slash != NULL) {
-                /* A command's printed spelling need not be its source, and a
-                 * closing backquote would become an unmatched opener. */
-                if (part->kind != ASH_WORD_PARAMETER && part->kind != ASH_WORD_ARITHMETIC)
+                /* A command's printed spelling need not be its source. */
+                bool terminal_backquote = part->kind == ASH_WORD_BACKQUOTE && i + 1u == word->count && part->text[0] == '`' && part->text[part->length - 1u] == '`';
+                if (!terminal_backquote && part->kind != ASH_WORD_PARAMETER && part->kind != ASH_WORD_ARITHMETIC)
                     return false;
                 const char* command = strstr(part->text + 1u, "$(");
-                const char* backquote = strchr(part->text, '`');
+                const char* backquote = strchr(part->text + 1u, '`');
                 if ((command != NULL && command < slash) || (backquote != NULL && backquote < slash) || strstr(part->text, "<(") != NULL || strstr(part->text, ">(") != NULL)
                     return false;
             }
