@@ -1412,6 +1412,15 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         if (active->capture_raw) {
             active->capture_end = lexer->offset;
         }
+        /* In default Bash the first unescaped backquote ends the body.
+         * Its syntax, including redirections, belongs to the child parser
+         * and must not be checked if expansion skips the substitution. */
+        if (frame == ASH_MATCH_BACKQUOTE && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES) && ch != '`') {
+            (void)ash_lexer_advance(lexer);
+            if (ch == '\\' && !ash_lexer_at_end(lexer))
+                (void)ash_lexer_advance(lexer);
+            continue;
+        }
         bool input_context = active->commands_enabled || (frame == ASH_MATCH_BACKQUOTE && active->backquote_quote == ASH_QUOTE_NONE);
         bool case_pattern = frame == ASH_MATCH_CASE && active->case_phase != ASH_MATCH_CASE_BODY;
         if (input_context && !case_pattern && (ch == '\n' || ch == '<')) {
@@ -1465,16 +1474,13 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         }
         if (frame == ASH_MATCH_BACKQUOTE) {
             if (active->backquote_quote != ASH_QUOTE_SINGLE && (ch == '$' || (ch == '\\' && ash_lexer_peek(lexer, 1u) == '$'))) {
-                bool bash_quotes = (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES) != 0u;
                 active->comment_eligible = false;
-                if (ash_matched_take_pid(lexer, active->backquote_quote == ASH_QUOTE_DOUBLE && bash_quotes, true))
+                if (ash_matched_take_pid(lexer, false, true))
                     continue;
-                /* POSIX matching checks the exposed opener even in skipped
-                 * operands. Bash leaves escaped-dollar syntax to the child. */
                 if (ch == '\\')
                     (void)ash_lexer_advance(lexer);
                 enum ash_matched_frame_kind nested;
-                if ((ch == '$' || !bash_quotes) && ash_lexer_dollar_frame(lexer, false, &nested)) {
+                if (ash_lexer_dollar_frame(lexer, false, &nested)) {
                     if (ash_lexer_push_matched_frame(lexer, &stack, nested) != 0)
                         goto out_of_memory;
                 }
