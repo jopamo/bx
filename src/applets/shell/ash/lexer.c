@@ -901,7 +901,7 @@ static void ash_matched_backquote_child_escape(struct ash_lexer* lexer, struct a
         ash_lexer_advance_count(lexer, pos + 1u - lexer->offset);
         return; /* A line continuation preserves comment eligibility. */
     }
-    else if (next != '\0' && next != '`' && (active->backquote_quote == ASH_QUOTE_NONE || next == '$' || next == '"'))
+    else if (next != '\0' && next != '`' && (active->backquote_quote != ASH_QUOTE_DOUBLE || next == '$' || next == '"'))
         pos++;
     ash_lexer_advance_count(lexer, pos - lexer->offset);
     active->comment_eligible = false;
@@ -1476,12 +1476,20 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
             }
         }
         if (frame == ASH_MATCH_BACKQUOTE) {
-            if (active->backquote_quote != ASH_QUOTE_SINGLE && (ch == '$' || (ch == '\\' && ash_lexer_peek(lexer, 1u) == '$'))) {
+            bool single = active->backquote_quote == ASH_QUOTE_SINGLE || active->backquote_quote == ASH_QUOTE_DOLLAR_SINGLE;
+            if (!single && (ch == '$' || (ch == '\\' && ash_lexer_peek(lexer, 1u) == '$'))) {
                 active->comment_eligible = false;
                 if (ash_matched_take_pid(lexer, false, true))
                     continue;
                 if (ch == '\\')
                     (void)ash_lexer_advance(lexer);
+                /* Match the child's quote after outer escape removal. The
+                 * child parser still owns decoding the dollar-single text. */
+                if (active->backquote_quote == ASH_QUOTE_NONE && ash_lexer_starts_with(lexer, "$'")) {
+                    ash_lexer_advance_logical_count(lexer, 2u);
+                    active->backquote_quote = ASH_QUOTE_DOLLAR_SINGLE;
+                    continue;
+                }
                 enum ash_matched_frame_kind nested;
                 if (ash_lexer_dollar_frame(lexer, false, &nested)) {
                     if (ash_lexer_push_matched_frame(lexer, &stack, nested) != 0)
@@ -1525,7 +1533,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 continue;
             }
 
-            if (active->backquote_quote == ASH_QUOTE_SINGLE) {
+            if (single) {
                 (void)ash_lexer_advance(lexer);
                 if (ch == '\'') {
                     active->backquote_quote = ASH_QUOTE_NONE;
