@@ -523,28 +523,8 @@ static int ash_word_extend_span(
     return 0;
 }
 
-static int
-ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote, struct ash_source_location location, const char* text, size_t length, size_t joined_prefix, bool escaped_brace) {
-    if (length == SIZE_MAX) {
-        errno = ENOMEM;
-        return -1;
-    }
-    if (joined_prefix == 0u && memchr(text, '\\', length) == NULL) {
-        return ash_word_append_span(
-            word,
-            ASH_WORD_PARAMETER,
-            quote,
-            location,
-            text,
-            length
-        );
-    }
-    char* normalized = malloc(length + 1u);
-    if (normalized == NULL) {
-        errno = ENOMEM;
-        return -1;
-    }
-
+/* The destination may be the same owned span as the source. */
+static size_t ash_parameter_normalize(char* normalized, const char* text, size_t length, size_t joined_prefix, bool escaped_brace) {
     size_t output_length = 0u;
     enum ash_quote_kind nested_quote = ASH_QUOTE_NONE;
     for (size_t i = 0u; i < length;) {
@@ -587,6 +567,25 @@ ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote,
         }
     }
     normalized[output_length] = '\0';
+    return output_length;
+}
+
+static int
+ash_word_append_parameter_span(struct ash_word* word, enum ash_quote_kind quote, struct ash_source_location location, const char* text, size_t length, size_t joined_prefix, bool escaped_brace) {
+    if (length == SIZE_MAX) {
+        errno = ENOMEM;
+        return -1;
+    }
+    if (joined_prefix == 0u && memchr(text, '\\', length) == NULL) {
+        return ash_word_append_span(word, ASH_WORD_PARAMETER, quote, location, text, length);
+    }
+    char* normalized = malloc(length + 1u);
+    if (normalized == NULL) {
+        errno = ENOMEM;
+        return -1;
+    }
+
+    size_t output_length = ash_parameter_normalize(normalized, text, length, joined_prefix, escaped_brace);
 
     int result = ash_word_append_span(
         word,
@@ -1047,6 +1046,40 @@ static int ash_word_fold_here_document_span(struct ash_word* word, const struct 
     return 0;
 }
 
+static bool ash_matched_substitution_spelling(enum ash_matched_frame_kind root, char opener, enum ash_word_part_kind* kind, const char** prefix, const char** suffix) {
+    switch (root) {
+        case ASH_MATCH_COMMAND:
+            *kind = ASH_WORD_COMMAND_SUBSTITUTION;
+            *prefix = "$(";
+            *suffix = ")";
+            break;
+        case ASH_MATCH_ARITHMETIC:
+            *kind = ASH_WORD_ARITHMETIC;
+            *prefix = "$((";
+            *suffix = "))";
+            break;
+        case ASH_MATCH_PROCESS:
+            *kind = ASH_WORD_PROCESS_SUBSTITUTION;
+            *prefix = opener == '<' ? "<(" : ">(";
+            *suffix = ")";
+            break;
+        case ASH_MATCH_PARAMETER:
+        case ASH_MATCH_PAREN:
+        case ASH_MATCH_BACKQUOTE:
+        case ASH_MATCH_SINGLE_QUOTE:
+        case ASH_MATCH_DOUBLE_QUOTE:
+        case ASH_MATCH_ANSI_C_QUOTE:
+        case ASH_MATCH_LOCALE_QUOTE:
+        case ASH_MATCH_COUNT:
+        case ASH_MATCH_CASE:
+        case ASH_MATCH_DELIMITER:
+        default:
+            errno = EINVAL;
+            return false;
+    }
+    return true;
+}
+
 static int ash_word_append_matched_span(struct ash_word* word,
                                         enum ash_quote_kind quote,
                                         enum ash_matched_frame_kind root,
@@ -1071,36 +1104,8 @@ static int ash_word_append_matched_span(struct ash_word* word,
     enum ash_word_part_kind kind;
     const char* prefix;
     const char* suffix;
-    switch (root) {
-        case ASH_MATCH_COMMAND:
-            kind = ASH_WORD_COMMAND_SUBSTITUTION;
-            prefix = "$(";
-            suffix = ")";
-            break;
-        case ASH_MATCH_ARITHMETIC:
-            kind = ASH_WORD_ARITHMETIC;
-            prefix = "$((";
-            suffix = "))";
-            break;
-        case ASH_MATCH_PROCESS:
-            kind = ASH_WORD_PROCESS_SUBSTITUTION;
-            prefix = lexer->input[start] == '<' ? "<(" : ">(";
-            suffix = ")";
-            break;
-        case ASH_MATCH_PARAMETER:
-        case ASH_MATCH_PAREN:
-        case ASH_MATCH_BACKQUOTE:
-        case ASH_MATCH_SINGLE_QUOTE:
-        case ASH_MATCH_DOUBLE_QUOTE:
-        case ASH_MATCH_ANSI_C_QUOTE:
-        case ASH_MATCH_LOCALE_QUOTE:
-        case ASH_MATCH_COUNT:
-        case ASH_MATCH_CASE:
-        case ASH_MATCH_DELIMITER:
-        default:
-            errno = EINVAL;
-            return -1;
-    }
+    if (!ash_matched_substitution_spelling(root, lexer->input[start], &kind, &prefix, &suffix))
+        return -1;
 
     int result = ash_word_append_span(word, kind, quote, location, prefix, strlen(prefix)) != 0 || ash_word_extend_span(word, kind, quote, lexer->input + body_start, body_end - body_start) != 0 ||
                          ash_word_extend_span(word, kind, quote, suffix, strlen(suffix)) != 0
@@ -1150,27 +1155,46 @@ static enum ash_reserved_word ash_lexer_matched_reserved_word(const struct ash_l
 
 static bool ash_lexer_word_boundary(const struct ash_lexer* lexer);
 
+static const struct ash_matched_frame* ash_matched_enclosing_backquote(const struct ash_matched_stack* stack, size_t index) {
+    size_t owner = stack->frames[index].backquote_owner;
+    return owner == SIZE_MAX ? NULL : &stack->frames[owner];
+}
+
+static bool ash_matched_append_raw_delimiter(const struct ash_lexer* lexer, const struct ash_matched_stack* stack, const struct ash_matched_frame* frame) {
+    struct bx_text_buffer* delimiter = &stack->frames[frame->delimiter_owner].delimiter->delimiter;
+    size_t start = frame->capture_start;
+    size_t end = lexer->offset;
+    const char* suffix = "";
+    if (frame->kind != ASH_MATCH_PARAMETER && frame->kind != ASH_MATCH_BACKQUOTE) {
+        enum ash_word_part_kind kind;
+        const char* prefix;
+        if (!ash_matched_substitution_spelling(frame->kind, lexer->input[start], &kind, &prefix, &suffix) || !bx_text_buffer_append_span(delimiter, prefix, strlen(prefix)))
+            return false;
+        start = frame->capture_body_start;
+        end = frame->capture_end;
+    }
+    size_t offset = delimiter->length;
+    size_t length = end - start;
+    if (!bx_text_buffer_append_span(delimiter, lexer->input + start, length))
+        return false;
+    /* The delimiter is never expanded. Apply the source layers before the
+     * child's parameter spelling rules, only within this captured segment. */
+    char* segment = delimiter->data + offset;
+    if (lexer->word_source == ASH_WORD_SOURCE_DOCUMENT)
+        length = ash_here_document_normalize_span(segment, length, false, lexer->here_document_strip_tabs, false);
+    const struct ash_matched_frame* backquote = ash_matched_enclosing_backquote(stack, frame->delimiter_owner);
+    if (backquote != NULL)
+        length = ash_backquote_decode(segment, length, 0u, backquote->backquote_escape_double_quote);
+    if (frame->kind == ASH_MATCH_PARAMETER)
+        length = ash_parameter_normalize(segment, segment, length, 0u, false);
+    delimiter->length = offset + length;
+    return *suffix == '\0' || bx_text_buffer_append_span(delimiter, suffix, strlen(suffix));
+}
+
 static bool ash_matched_pop(struct ash_matched_stack* stack, const struct ash_lexer* lexer) {
     struct ash_matched_frame* frame = &stack->frames[stack->count - 1u];
-    if (frame->capture_raw) {
-        struct ash_matched_document* document = stack->frames[frame->delimiter_owner].delimiter;
-        struct ash_word word;
-        ash_word_init(&word, ash_lexer_current_location(lexer));
-        bool appended = ash_word_append_matched_span(&word, ASH_QUOTE_NONE, frame->kind, word.location, lexer, frame->capture_start, frame->capture_body_start, frame->capture_end) == 0;
-        if (appended) {
-            for (size_t i = 0u; i < word.count && appended; i++) {
-                size_t prefix = document->delimiter.length;
-                appended = bx_text_buffer_append_span(&document->delimiter, word.parts[i].text, word.parts[i].length);
-                if (appended && lexer->word_source == ASH_WORD_SOURCE_DOCUMENT) {
-                    document->delimiter.length = prefix + ash_here_document_normalize_span(document->delimiter.data + prefix, word.parts[i].length, false, lexer->here_document_strip_tabs, false);
-                }
-            }
-        }
-        ash_word_destroy(&word);
-        if (!appended) {
-            return false;
-        }
-    }
+    if (frame->capture_raw && !ash_matched_append_raw_delimiter(lexer, stack, frame))
+        return false;
     assert(frame->documents == NULL);
     stack->count--;
     return true;
@@ -1191,11 +1215,6 @@ static int ash_matched_push_delimiter_part(struct ash_lexer* lexer, struct ash_m
     child->capture_start = raw ? start : lexer->offset;
     child->capture_body_start = lexer->offset;
     return 0;
-}
-
-static const struct ash_matched_frame* ash_matched_enclosing_backquote(const struct ash_matched_stack* stack, size_t index) {
-    size_t owner = stack->frames[index].backquote_owner;
-    return owner == SIZE_MAX ? NULL : &stack->frames[owner];
 }
 
 /* Consume an escape in the child's delimiter word. An exposed dollar or
