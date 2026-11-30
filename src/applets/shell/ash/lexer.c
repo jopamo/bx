@@ -867,11 +867,14 @@ static int ash_lexer_push_matched_frame(
 
 /* The Bash quote matcher can balance a braced or parenthesized span even
  * after a PID. In other contexts the second dollar never opens a frame. */
-static bool ash_matched_pid_pair(const struct ash_lexer* lexer, bool balance_span) {
+static bool ash_matched_take_pid(struct ash_lexer* lexer, bool balance_span) {
     if (!ash_lexer_starts_with(lexer, "$$"))
         return false;
     char next = balance_span ? ash_lexer_peek_logical(lexer, 2u) : '\0';
-    return next != '{' && next != '(';
+    if (next == '{' || next == '(')
+        return false;
+    ash_lexer_advance_logical_count(lexer, 2u);
+    return true;
 }
 
 static bool ash_lexer_dollar_frame(
@@ -1280,6 +1283,11 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 continue;
             }
             document->word_started = true;
+            if (ch == '$' && ash_matched_take_pid(lexer, false)) {
+                if (!bx_text_buffer_append_span(&document->delimiter, "$$", 2u))
+                    goto out_of_memory;
+                continue;
+            }
             enum ash_matched_frame_kind nested;
             bool raw = false;
             bool push = true;
@@ -1546,10 +1554,9 @@ static enum ash_lexer_result ash_lexer_scan_matched(
                 continue;
             }
 
-            if (ch == '$' && ash_matched_pid_pair(lexer, delimiter_document == NULL && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES))) {
+            if (ch == '$' && ash_matched_take_pid(lexer, delimiter_document == NULL && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES))) {
                 if (delimiter_document != NULL && !bx_text_buffer_append_span(&delimiter_document->delimiter, "$$", 2u))
                     goto out_of_memory;
-                ash_lexer_advance_logical_count(lexer, 2u);
                 continue;
             }
             enum ash_matched_frame_kind nested;
@@ -1741,8 +1748,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(
          * in expansion-only input do not introduce dollar quotes. */
         bool expansion_only = lexer->word_source != ASH_WORD_SOURCE_COMMAND && active->input_owner == SIZE_MAX;
         bool bash_parameter = frame == ASH_MATCH_PARAMETER && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
-        if ((active->commands_enabled || frame == ASH_MATCH_PARAMETER) && ch == '$' && ash_matched_pid_pair(lexer, bash_parameter)) {
-            ash_lexer_advance_logical_count(lexer, 2u);
+        if ((active->commands_enabled || frame == ASH_MATCH_PARAMETER) && ch == '$' && ash_matched_take_pid(lexer, bash_parameter)) {
             active->comment_eligible = false;
             continue;
         }
