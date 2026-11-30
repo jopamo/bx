@@ -69,9 +69,9 @@ enum ash_lexer_flag {
     ASH_LEXER_HERE_STRING = 1u << 3,
     ASH_LEXER_PROCESS_SUBSTITUTION = 1u << 4,
     ASH_LEXER_CASE_TEST_NEXT = 1u << 5,
-    ASH_LEXER_BASH_PARAMETER_WORDS = 1u << 6,
+    ASH_LEXER_BASH_EXPANSION_QUOTES = 1u << 6,
     ASH_LEXER_FLAG_ALL = ASH_LEXER_EXTGLOB | ASH_LEXER_COMBINED_REDIRECTION | ASH_LEXER_STDERR_PIPE | ASH_LEXER_HERE_STRING | ASH_LEXER_PROCESS_SUBSTITUTION | ASH_LEXER_CASE_TEST_NEXT |
-        ASH_LEXER_BASH_PARAMETER_WORDS,
+        ASH_LEXER_BASH_EXPANSION_QUOTES,
 };
 
 struct ash_lexer_options {
@@ -146,10 +146,10 @@ enum ash_lexer_fragment_result ash_lexer_classify_fragment_with_options(
 enum ash_lexer_result ash_lexer_next(struct ash_lexer* lexer, struct ash_token* token);
 /*
  * Initialize an owned word from an expansion-only string.
- * Quotes and whitespace are literal; substitutions and quoted escapes retain
- * their structure. quote selects the enclosing expansion context (NONE,
- * DOUBLE or LOCALE), not literal string parsing. Destroy the word on success
- * or failure.
+ * Whitespace stays literal; substitutions and quoted escapes retain their
+ * structure. DOUBLE selects arithmetic preprocessing: default Bash removes
+ * source double quotes there. Root quotes stay literal in other contexts.
+ * Destroy the word on success or failure.
  */
 enum ash_lexer_result ash_lexer_scan_expansion_string(struct ash_lexer* lexer, struct ash_word* word, enum ash_quote_kind quote);
 enum ash_lexer_result ash_lexer_scan_here_document(

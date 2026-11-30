@@ -1085,7 +1085,7 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
     enum ash_operand_word_context context = parent->word_context == ASH_WORD_CALLER ? ASH_WORD_CALLER : ASH_WORD_NESTED;
     if (selection->action == ASH_OPERAND_REMOVE_PREFIX || selection->action == ASH_OPERAND_REMOVE_SUFFIX)
         context = ASH_WORD_PATTERN;
-    else if (selection->action == ASH_OPERAND_ERROR && selection->error_default == NULL && (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u)
+    else if (selection->action == ASH_OPERAND_ERROR && selection->error_default == NULL && (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_EXPANSION_QUOTES) != 0u)
         context = ASH_WORD_MESSAGE;
     frames->values[frames->count++] = (struct ash_operand_frame){
         .owned = selection->word,
@@ -1751,7 +1751,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
             logical++;
         }
     }
-    bool bash_words = (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u;
+    bool bash_words = (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_EXPANSION_QUOTES) != 0u;
     bool diagnostic = bash_words && action == ASH_OPERAND_ERROR;
     bool double_quoted = ash_word_part_is_quoted(part) && action != ASH_OPERAND_REMOVE_PREFIX && action != ASH_OPERAND_REMOVE_SUFFIX && !diagnostic;
     enum ash_operand_quote_mode mode = ASH_OPERAND_UNQUOTED;
@@ -1940,7 +1940,7 @@ bool ash_expand_here_document(struct ash_shell* shell,
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, *location, body, length);
     lexer.options = ash_shell_expansion_lexer_options(shell);
-    bool bash_document = (lexer.options.flags & ASH_LEXER_BASH_PARAMETER_WORDS) != 0u;
+    bool bash_document = (lexer.options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES) != 0u;
     struct ash_word word;
     enum ash_lexer_result result = ash_lexer_scan_here_document(&lexer, &word, strip_tabs);
     bool expanded = false;
