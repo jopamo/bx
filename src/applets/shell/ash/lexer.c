@@ -2081,18 +2081,18 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
     size_t start = lexer->offset;
     (void)ash_lexer_advance_logical(lexer);
     char ch = ash_lexer_peek_logical(lexer, 0u);
-    /* In a here-document, removing inner quotes can expose the first
+    /* In expansion-only input, removing inner quotes can expose the first
      * byte too. Ordinary quoted words have separate $"..." semantics. */
-    bool document_bridge = operand_inner_quote != NULL && lexer->word_source == ASH_WORD_SOURCE_DOCUMENT && (ch == '"' || ch == '\\');
+    bool expansion_bridge = operand_inner_quote != NULL && lexer->word_source != ASH_WORD_SOURCE_COMMAND && (ch == '"' || ch == '\\');
     size_t joined_end = 0u;
     struct ash_operand_quotes operand_quotes = {0};
-    if (document_bridge && ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, true)) {
+    if (expansion_bridge && ash_lexer_bridge_operand_parameter(lexer, operand_inner_quote, true)) {
         joined_end = lexer->offset;
         ch = ash_lexer_peek_logical(lexer, 0u);
     }
     bool named = ash_is_name_start((unsigned char)ch);
     if (!named && !ash_single_parameter_byte(ch)) {
-        if (document_bridge) {
+        if (expansion_bridge) {
             struct ash_lexer probe = *lexer;
             enum ash_lexer_result result = ash_lexer_probe_braced_reference(&probe, *operand_inner_quote, &joined_end, &operand_quotes);
             if ((result != ASH_LEXER_TOKEN && result != ASH_LEXER_END) || probe.position_overflow) {
@@ -2134,7 +2134,7 @@ static enum ash_lexer_result ash_lexer_scan_dollar(struct ash_lexer* lexer, stru
             "out of memory"
         );
     }
-    if (document_bridge && joined_end != 0u) {
+    if (expansion_bridge && joined_end != 0u) {
         struct ash_word_part* part = &word->parts[word->count - 1u];
         part->word_source = lexer->word_source;
         part->here_document_strip_tabs = lexer->here_document_strip_tabs;
@@ -2390,8 +2390,10 @@ static enum ash_lexer_result ash_lexer_scan_double_quote(struct ash_lexer* lexer
                 (void)ash_lexer_advance(lexer);
                 continue;
             }
-            bool document_parameter = here_document && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES) != 0u && ash_lexer_starts_with(lexer, "${");
-            enum ash_lexer_result result = ash_lexer_scan_dollar(lexer, word, here_document && !document_parameter ? ASH_QUOTE_NONE : quote, delimited, NULL);
+            enum ash_quote_kind parameter_quote = here_document ? ASH_QUOTE_NONE : quote;
+            if ((here_document || quote == ASH_QUOTE_NONE) && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES) && ash_lexer_starts_with(lexer, "${"))
+                parameter_quote = ASH_QUOTE_DOUBLE;
+            enum ash_lexer_result result = ash_lexer_scan_dollar(lexer, word, parameter_quote, delimited, NULL);
             if (result != ASH_LEXER_TOKEN) {
                 return result;
             }
