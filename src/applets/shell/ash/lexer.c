@@ -670,6 +670,7 @@ struct ash_matched_frame {
     struct ash_matched_document* delimiter;
     /* Indices survive frame-array relocation; delimiter frames borrow queue entries. */
     size_t input_owner;
+    size_t backquote_owner;
     size_t delimiter_owner;
     size_t capture_start;
     size_t capture_body_start;
@@ -716,6 +717,7 @@ static int ash_matched_stack_push(
     assert(kind >= ASH_MATCH_PARAMETER && kind < ASH_MATCH_COUNT);
     bool owns_input = kind == ASH_MATCH_COMMAND || kind == ASH_MATCH_PROCESS || kind == ASH_MATCH_BACKQUOTE;
     size_t input_owner = owns_input ? stack->count : SIZE_MAX;
+    size_t backquote_owner = kind == ASH_MATCH_BACKQUOTE ? stack->count : SIZE_MAX;
     bool comments_enabled = owns_input || kind == ASH_MATCH_CASE;
     bool arithmetic_context = kind == ASH_MATCH_ARITHMETIC;
     bool commands_enabled = kind == ASH_MATCH_COMMAND ||
@@ -725,6 +727,8 @@ static int ash_matched_stack_push(
             &stack->frames[stack->count - 1u];
         if (!owns_input)
             input_owner = parent->input_owner;
+        if (kind != ASH_MATCH_BACKQUOTE)
+            backquote_owner = parent->backquote_owner;
         if (kind == ASH_MATCH_PAREN) {
             arithmetic_context = parent->arithmetic_context;
             comments_enabled = parent->comments_enabled;
@@ -778,6 +782,7 @@ static int ash_matched_stack_push(
         .word_start = true,
         .command_start = true,
         .input_owner = input_owner,
+        .backquote_owner = backquote_owner,
         .delimiter_owner = SIZE_MAX,
     };
     return 0;
@@ -1184,11 +1189,8 @@ static int ash_matched_push_delimiter_part(struct ash_lexer* lexer, struct ash_m
 }
 
 static const struct ash_matched_frame* ash_matched_enclosing_backquote(const struct ash_matched_stack* stack, size_t index) {
-    for (size_t i = index + 1u; i > 0u; i--) {
-        if (stack->frames[i - 1u].kind == ASH_MATCH_BACKQUOTE)
-            return &stack->frames[i - 1u];
-    }
-    return NULL;
+    size_t owner = stack->frames[index].backquote_owner;
+    return owner == SIZE_MAX ? NULL : &stack->frames[owner];
 }
 
 static bool ash_matched_append_delimiter_span(const struct ash_lexer* lexer, const struct ash_matched_stack* stack, const struct ash_matched_frame* part) {
@@ -1358,7 +1360,12 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 continue;
             }
             document->word_started = true;
-            if (ch == '$' && ash_matched_take_pid(lexer, false, false)) {
+            /* Only a surviving child backslash quotes a delimiter byte. */
+            if (active->backquote_owner != SIZE_MAX && ch == '\\' && ash_lexer_peek(lexer, 1u) == '$') {
+                (void)ash_lexer_advance(lexer);
+                ch = '$';
+            }
+            if (ch == '$' && ash_matched_take_pid(lexer, false, active->backquote_owner != SIZE_MAX)) {
                 if (!bx_text_buffer_append_span(&document->delimiter, "$$", 2u))
                     goto out_of_memory;
                 continue;
