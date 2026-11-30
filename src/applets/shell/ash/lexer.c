@@ -886,24 +886,24 @@ static bool ash_matched_dollar_at(const struct ash_lexer* lexer, size_t* pos, bo
 
 /* A pair of source backslashes has left one backslash for the child.
  * Match its operand without consuming an outer backquote terminator. */
-static void ash_matched_backquote_child_escape(struct ash_lexer* lexer, struct ash_matched_frame* active) {
+static bool ash_matched_backquote_child_escape(struct ash_lexer* lexer, bool child_double_quote, bool outer_double_quote) {
     size_t pos = lexer->offset;
     char next = ash_lexer_peek_logical_at(lexer, &pos);
     if (next == '\\') {
         /* Before an ordinary byte this slash survives too: only the slash
          * is quoted, not the following operator or word separator. */
         pos++;
-        if (pos < lexer->length && ash_backquote_escape(lexer->input[pos], active->backquote_escape_double_quote))
+        if (pos < lexer->length && ash_backquote_escape(lexer->input[pos], outer_double_quote))
             pos++;
     }
     else if (next == '\n') {
         ash_lexer_advance_count(lexer, pos + 1u - lexer->offset);
-        return; /* A line continuation preserves comment eligibility. */
+        return false; /* A line continuation does not contribute a quoted byte. */
     }
-    else if (next != '\0' && next != '`' && (active->backquote_quote != ASH_QUOTE_DOUBLE || next == '$' || next == '"'))
+    else if (next != '\0' && next != '`' && (!child_double_quote || next == '$' || next == '"'))
         pos++;
     ash_lexer_advance_count(lexer, pos - lexer->offset);
-    active->comment_eligible = false;
+    return true;
 }
 
 /* The Bash quote matcher can balance a braced or parenthesized span even
@@ -1411,31 +1411,22 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
             (void)ash_lexer_advance(lexer);
             continue;
         }
-        if (frame == ASH_MATCH_SINGLE_QUOTE) {
-            (void)ash_lexer_advance(lexer);
-            if (ch == '\'') {
-                if (active->delimiter_owner != SIZE_MAX && !ash_matched_append_delimiter_span(lexer, &stack, active)) {
-                    goto out_of_memory;
-                }
-                if (!ash_matched_pop(&stack, lexer)) {
-                    goto out_of_memory;
-                }
-            }
-            continue;
-        }
-        if (frame == ASH_MATCH_ANSI_C_QUOTE) {
-            if (ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0') {
-                ash_lexer_advance_count(lexer, 2u);
-            }
-            else {
-                (void)ash_lexer_advance(lexer);
+        if (frame == ASH_MATCH_SINGLE_QUOTE || frame == ASH_MATCH_ANSI_C_QUOTE) {
+            bool dollar_single = frame == ASH_MATCH_ANSI_C_QUOTE;
+            const struct ash_matched_frame* backquote = dollar_single ? ash_matched_enclosing_backquote(&stack, stack.count - 1u) : NULL;
+            while (!ash_lexer_at_end(lexer)) {
+                ch = ash_lexer_advance(lexer);
                 if (ch == '\'') {
-                    if (active->delimiter_owner != SIZE_MAX && !ash_matched_append_delimiter_span(lexer, &stack, active)) {
+                    if (active->delimiter_owner != SIZE_MAX && !ash_matched_append_delimiter_span(lexer, &stack, active))
                         goto out_of_memory;
-                    }
-                    if (!ash_matched_pop(&stack, lexer)) {
+                    if (!ash_matched_pop(&stack, lexer))
                         goto out_of_memory;
-                    }
+                    break;
+                }
+                if (dollar_single && ch == '\\' && !ash_lexer_at_end(lexer)) {
+                    char escaped = ash_lexer_advance(lexer);
+                    if (escaped == '\\' && backquote != NULL)
+                        (void)ash_matched_backquote_child_escape(lexer, false, backquote->backquote_escape_double_quote);
                 }
             }
             continue;
@@ -1545,9 +1536,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                     continue;
                 }
                 ash_lexer_advance_count(lexer, 2u);
-                if (next == '\\')
-                    ash_matched_backquote_child_escape(lexer, active);
-                else
+                if (next != '\\' || ash_matched_backquote_child_escape(lexer, active->backquote_quote == ASH_QUOTE_DOUBLE, active->backquote_escape_double_quote))
                     active->comment_eligible = false;
                 continue;
             }
