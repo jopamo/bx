@@ -1491,14 +1491,20 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                     (void)ash_lexer_advance(lexer);
                 continue;
             }
-            if (ch == '\\' && ash_lexer_peek(lexer, 1u) == '"' && active->backquote_escape_double_quote) {
-                (void)ash_lexer_advance(lexer); /* The quote itself reaches the child. */
-                continue;
-            }
             if (ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0') {
-                bool child_escape = active->backquote_quote != ASH_QUOTE_SINGLE && ash_lexer_peek(lexer, 1u) == '\\';
+                char next = ash_lexer_peek(lexer, 1u);
+                if (active->backquote_quote == ASH_QUOTE_SINGLE) {
+                    /* Only the outer escape layer is active. A retained
+                     * backslash cannot quote the child's closing apostrophe. */
+                    ash_lexer_advance_count(lexer, ash_backquote_escape(next, active->backquote_escape_double_quote) ? 2u : 1u);
+                    continue;
+                }
+                if (next == '"' && active->backquote_escape_double_quote) {
+                    (void)ash_lexer_advance(lexer); /* The quote itself reaches the child. */
+                    continue;
+                }
                 ash_lexer_advance_count(lexer, 2u);
-                if (child_escape)
+                if (next == '\\')
                     ash_matched_backquote_child_escape(lexer, active);
                 else
                     active->comment_eligible = false;
