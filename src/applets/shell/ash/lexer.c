@@ -258,37 +258,28 @@ static void ash_lexer_skip_line_continuations(struct ash_lexer* lexer) {
     }
 }
 
-static void ash_lexer_skip_comment(struct ash_lexer* lexer) {
-    assert(ash_lexer_peek(lexer, 0u) == '#');
-    lexer->discarded_comment = true;
-    while (!ash_lexer_at_end(lexer) &&
-           ash_lexer_peek(lexer, 0u) != '\n') {
-        (void)ash_lexer_advance(lexer);
-    }
-    lexer->ended_in_comment = ash_lexer_at_end(lexer);
-}
+enum ash_comment_source {
+    ASH_COMMENT_COMMAND,
+    ASH_COMMENT_BACKQUOTE_BODY,
+    ASH_COMMENT_BACKQUOTE_NESTED_COMMAND,
+};
 
-/*
- * Legacy backquotes close on an unescaped backquote even when that byte is in
- * text the nested command will later discard as a comment. Stop there rather
- * than skipping to newline. An outer backslash-newline disappears before
- * the child reads the comment, so it cannot end the comment either.
- */
-static void ash_lexer_skip_backquote_comment(
-    struct ash_lexer* lexer
-) {
+static void ash_lexer_skip_comment(struct ash_lexer* lexer, enum ash_comment_source source) {
     assert(ash_lexer_peek(lexer, 0u) == '#');
     while (!ash_lexer_at_end(lexer)) {
         char ch = ash_lexer_peek(lexer, 0u);
-        if (ch == '\n' || ch == '`') {
-            return;
-        }
-        if (ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0') {
+        if (ch == '\n' || (source == ASH_COMMENT_BACKQUOTE_BODY && ch == '`'))
+            break;
+        /* Outer escape removal precedes the child's comment. An escaped
+         * newline disappears; one following a backslash pair survives. */
+        if (source != ASH_COMMENT_COMMAND && ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0')
             ash_lexer_advance_count(lexer, 2u);
-        }
-        else {
+        else
             (void)ash_lexer_advance(lexer);
-        }
+    }
+    if (source != ASH_COMMENT_BACKQUOTE_BODY) {
+        lexer->discarded_comment = true;
+        lexer->ended_in_comment = ash_lexer_at_end(lexer);
     }
 }
 
@@ -1617,7 +1608,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 continue;
             }
             if (ch == '#' && active->comment_eligible) {
-                ash_lexer_skip_backquote_comment(lexer);
+                ash_lexer_skip_comment(lexer, ASH_COMMENT_BACKQUOTE_BODY);
                 continue;
             }
             if (ch == '\'') {
@@ -1746,7 +1737,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
         if (ch == '#' &&
             active->comments_enabled &&
             active->comment_eligible) {
-            ash_lexer_skip_comment(lexer);
+            ash_lexer_skip_comment(lexer, backquote != NULL ? ASH_COMMENT_BACKQUOTE_NESTED_COMMAND : ASH_COMMENT_COMMAND);
             continue;
         }
 
@@ -3238,7 +3229,7 @@ static enum ash_lexer_result ash_lexer_next_active(struct ash_lexer* lexer, stru
         }
         ash_lexer_skip_line_continuations(lexer);
         if (!lexer->regex_operand && ash_lexer_peek(lexer, 0u) == '#') {
-            ash_lexer_skip_comment(lexer);
+            ash_lexer_skip_comment(lexer, ASH_COMMENT_COMMAND);
             continue;
         }
         break;
