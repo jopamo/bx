@@ -52,7 +52,8 @@ static bool bx_dir_path_begin_boundary(int fd, struct bx_mount_identity* boundar
 /* Consumes parent and path on both success and failure. Public entry points
  * enforce their different source/extraction policies before this walk. */
 static int
-bx_dir_path_walk_parent(int parent, char* path, int flags, bool create, bool replace, mode_t mode, char** leaf, bool guarded, size_t boundary_prefix, const struct bx_mount_identity* absolute_anchor) {
+bx_dir_path_walk_parent(int parent, char* path, int flags, bool create, bool replace, mode_t mode, char** leaf, bool guarded, size_t boundary_prefix, const struct bx_mount_identity* absolute_anchor,
+                        bx_dir_path_created_fn notify, void* context) {
     struct bx_mount_identity identity;
     const struct bx_mount_identity* boundary = NULL;
     if (absolute_anchor) {
@@ -92,12 +93,14 @@ bx_dir_path_walk_parent(int parent, char* path, int flags, bool create, bool rep
                 errno = ENOENT;
             }
         }
+        bool created = false;
         if (child < 0 && errno == ENOENT && create) {
             if (absolute_anchor && !boundary) {
                 errno = EXDEV;
                 goto fail;
             }
-            if (bx_fd_mkdirat_child(parent, component, mode) != 0 && errno != EEXIST)
+            created = bx_fd_mkdirat_child(parent, component, mode) == 0;
+            if (!created && errno != EEXIST)
                 goto fail;
             child = bx_fd_openat_cloexec(parent, component, flags | O_DIRECTORY | O_NOFOLLOW, 0);
         }
@@ -112,7 +115,7 @@ bx_dir_path_walk_parent(int parent, char* path, int flags, bool create, bool rep
         }
         else if (boundary)
             allowed = bx_dir_path_check_mount(child, boundary);
-        if (!allowed) {
+        if (!allowed || (created && notify && !notify(child, context))) {
             int error = errno;
             close(child);
             errno = error;
@@ -161,7 +164,7 @@ int bx_dir_path_open_destination_parent(int root_fd, const char* path,
     return bx_dir_path_open_destination_parent_from(root_fd, path, 0, policy, create, mode, leaf);
 }
 
-int bx_dir_path_open_destination_parent_from(int root_fd, const char* path, size_t boundary_prefix, unsigned policy, bool create, mode_t mode, char** leaf) {
+static int bx_dir_path_destination_parent(int root_fd, const char* path, size_t boundary_prefix, unsigned policy, bool create, mode_t mode, char** leaf, bx_dir_path_created_fn notify, void* context) {
     if (root_fd < 0 || path == NULL || !*path || leaf == NULL || boundary_prefix > strlen(path) || (boundary_prefix && path[boundary_prefix - 1] != '/') ||
         (!(policy & BX_DIR_PATH_ALLOW_EXTERNAL) && (bx_path_is_absolute(path) || bx_path_has_parent_reference(path)))) {
         errno = EINVAL;
@@ -188,7 +191,15 @@ int bx_dir_path_open_destination_parent_from(int root_fd, const char* path, size
         return -1;
     }
     return bx_dir_path_walk_parent(parent, bx_path_strip_trailing_slashes_dup(path), O_PATH, create, policy & BX_DIR_PATH_REPLACE_NON_DIRS, mode, leaf, guarded, boundary_prefix,
-                                   absolute ? &anchor : NULL);
+                                   absolute ? &anchor : NULL, notify, context);
+}
+
+int bx_dir_path_create_destination_parent_from(int root_fd, const char* path, size_t boundary_prefix, unsigned policy, mode_t mode, char** leaf, bx_dir_path_created_fn notify, void* context) {
+    return bx_dir_path_destination_parent(root_fd, path, boundary_prefix, policy, true, mode, leaf, notify, context);
+}
+
+int bx_dir_path_open_destination_parent_from(int root_fd, const char* path, size_t boundary_prefix, unsigned policy, bool create, mode_t mode, char** leaf) {
+    return bx_dir_path_destination_parent(root_fd, path, boundary_prefix, policy, create, mode, leaf, NULL, NULL);
 }
 
 ptrdiff_t bx_dir_path_depth(const char* path, ptrdiff_t base) {
@@ -250,7 +261,7 @@ int bx_dir_path_open_source_parent_at(int start_fd, const char* path, char** lea
         return -1;
     char* name = NULL;
     char* components = bx_path_strip_trailing_slashes_dup(path);
-    int parent = bx_dir_path_walk_parent(root, components, O_PATH, false, false, 0, &name, false, 0, NULL);
+    int parent = bx_dir_path_walk_parent(root, components, O_PATH, false, false, 0, &name, false, 0, NULL, NULL, NULL);
     if (parent < 0)
         return -1;
     if (path[len - 1] == '/') {

@@ -859,6 +859,9 @@ struct bx_tar_extract_state {
     const struct bx_tar_select_plan* select_plan;
     struct bx_archive_pending_metadata dirs;
     struct bx_inode_ledger restored;
+    /* Latest directory header index per identity; valid until finalization
+     * sorts the queue. Implicit directories never consume ledger slots. */
+    struct bx_inode_ledger directory_headers;
     struct bx_tar_pending_link* links;
     size_t link_count;
     size_t link_bytes;
@@ -978,6 +981,7 @@ static void bx_tar_extract_state_cleanup(struct bx_tar_extract_state* state) {
     free(state->leaf);
     bx_archive_pending_metadata_free(&state->dirs);
     bx_inode_ledger_free(&state->restored);
+    bx_inode_ledger_free(&state->directory_headers);
     for (size_t i = 0; i < state->link_count; i++) {
         free(state->links[i].path);
         free(state->links[i].target);
@@ -1606,6 +1610,23 @@ static bool bx_tar_extract_resolve_links(struct bx_tar_extract_state* state, str
     return true;
 }
 
+static void bx_tar_extract_directory_created(struct bx_tar_extract_state* state, const struct stat* status) {
+    uint64_t index;
+    if (bx_inode_ledger_lookup(&state->directory_headers, status, &index, NULL))
+        state->dirs.entries[index].directory_removed = true;
+}
+
+static bool bx_tar_extract_parent_created(int fd, void* context) {
+    struct bx_tar_extract_state* state = context;
+    if (!state->directory_headers.len)
+        return true;
+    struct stat status;
+    if (fstat(fd, &status) != 0)
+        return false;
+    bx_tar_extract_directory_created(state, &status);
+    return true;
+}
+
 static bool bx_tar_extract_one_entry_impl(struct bx_tar_extract_state* state, const struct bx_tar_entry* entry, struct bx_diag_ctx* diag) {
     struct bx_tar_mapped_name clean_name = {0};
     char* dest_path = NULL;
@@ -1683,7 +1704,7 @@ static bool bx_tar_extract_one_entry_impl(struct bx_tar_extract_state* state, co
             return false;
         }
     }
-    state->parent_fd = bx_dir_path_open_destination_parent_from(state->root_fd, dest_path, state->boundary_prefix, state->dirs.path_policy, true, 0777u, &state->leaf);
+    state->parent_fd = bx_dir_path_create_destination_parent_from(state->root_fd, dest_path, state->boundary_prefix, state->dirs.path_policy, 0777u, &state->leaf, bx_tar_extract_parent_created, state);
     if (state->parent_fd < 0) {
         bx_diag(diag, "%s: %s", dest_path, strerror(errno));
         bx_tar_release_mapped_name(&clean_name);
@@ -1746,6 +1767,14 @@ static bool bx_tar_extract_one_entry_impl(struct bx_tar_extract_state* state, co
             struct bx_file_restore restore = {0};
             bool selected = bx_tar_extract_select_metadata(state, entry, extract_mode, &restore, dest_path, diag);
             bool recorded = selected && fd >= 0 && bx_archive_pending_metadata_record_fd(&state->dirs, fd, dest_path, state->boundary_prefix, &restore, state->sequence, 0u);
+            if (recorded) {
+                size_t index = state->dirs.len - 1u;
+                const struct bx_archive_pending_metadata_entry* header = &state->dirs.entries[index];
+                struct stat status = {.st_dev = header->dev, .st_ino = header->ino, .st_mode = header->type};
+                if (created || mkdir_needed)
+                    bx_tar_extract_directory_created(state, &status);
+                recorded = bx_inode_ledger_record(&state->directory_headers, &status, index, 0, BX_ARCHIVE_PENDING_METADATA_LIMIT);
+            }
             int error = errno;
             bx_file_metadata_free(&restore.metadata);
             bx_fd_cleanup(&fd);

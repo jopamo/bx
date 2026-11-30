@@ -36,6 +36,11 @@ int bx_dir_path_open_destination_parent(int root_fd, const char* path,
 /* The trusted prefix ends at a separator and selects an explicit destination
  * anchor before mount enforcement begins. Preserve component-wise lookup. */
 int bx_dir_path_open_destination_parent_from(int root_fd, const char* path, size_t boundary_prefix, unsigned policy, bool create, mode_t mode, char** leaf);
+/* As above with creation enabled. Notify only after creating an intermediate
+ * directory and checking its mount. The fd is borrowed; return false with
+ * errno set to stop the walk. Existing directories are not reported. */
+typedef bool (*bx_dir_path_created_fn)(int fd, void* context);
+int bx_dir_path_create_destination_parent_from(int root_fd, const char* path, size_t boundary_prefix, unsigned policy, mode_t mode, char** leaf, bx_dir_path_created_fn notify, void* context);
 ptrdiff_t bx_dir_path_depth(const char* path, ptrdiff_t base);
 /* Create a mode-0700 directory from a single-child template ending in XXXXXX. */
 bool bx_dir_path_mkdtemp_at(int parent_fd, char* name);

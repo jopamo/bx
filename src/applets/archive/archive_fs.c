@@ -908,6 +908,15 @@ bool bx_archive_pending_metadata_apply(struct bx_archive_pending_metadata* dirs,
         size_t end = first + 1u;
         while (end < dirs->len && dirs->entries[end].dev == dirs->entries[first].dev && dirs->entries[end].ino == dirs->entries[first].ino && dirs->entries[end].type == dirs->entries[first].type)
             end++;
+        /* A recycled inode cannot validate any locator from its old lifetime. */
+        for (size_t i = end; i > first; i--) {
+            if (dirs->entries[i - 1u].directory_removed) {
+                first = i;
+                break;
+            }
+        }
+        if (first == end)
+            continue;
         size_t location = first;
         bool live = end == first + 1u;
         /* Choose a live, deepest locator before restrictive ancestor metadata. */

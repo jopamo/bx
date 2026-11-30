@@ -86,6 +86,8 @@ struct bx_archive_pending_metadata_entry {
     uint64_t order;
     uint64_t origin;
     bool alias;
+    /* A new directory reused this identity after this header was queued. */
+    bool directory_removed;
 };
 
 struct bx_archive_pending_metadata {
