@@ -877,6 +877,13 @@ static int ash_lexer_push_matched_frame(
     return 0;
 }
 
+/* Skip an outer escape prefix without losing the physical source position. */
+static size_t ash_matched_backquote_byte_position(const struct ash_lexer* lexer, size_t pos, bool double_quote) {
+    if (pos < lexer->length && lexer->input[pos] == '\\' && pos + 1u < lexer->length && ash_backquote_escape(lexer->input[pos + 1u], double_quote))
+        return pos + 1u;
+    return pos;
+}
+
 /* For PID lookahead, a backquote removes one escape before a dollar.
  * Keep the offset in physical bytes; the child still owns the actual decode. */
 static bool ash_matched_dollar_at(const struct ash_lexer* lexer, size_t* pos, bool backquote) {
@@ -897,9 +904,7 @@ static bool ash_matched_backquote_child_escape(struct ash_lexer* lexer, bool chi
     if (next == '\\') {
         /* Before an ordinary byte this slash survives too: only the slash
          * is quoted, not the following operator or word separator. */
-        pos++;
-        if (pos < lexer->length && ash_backquote_escape(lexer->input[pos], outer_double_quote))
-            pos++;
+        pos = ash_matched_backquote_byte_position(lexer, pos, outer_double_quote) + 1u;
     }
     else if (next == '\n') {
         ash_lexer_advance_count(lexer, pos + 1u - lexer->offset);
@@ -1359,12 +1364,35 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 }
                 continue;
             }
-            document->word_started = true;
             /* Only a surviving child backslash quotes a delimiter byte. */
             if (active->backquote_owner != SIZE_MAX && ch == '\\' && ash_lexer_peek(lexer, 1u) == '$') {
                 (void)ash_lexer_advance(lexer);
                 ch = '$';
             }
+            if (ch == '\\') {
+                (void)ash_lexer_advance(lexer);
+                if (active->backquote_owner != SIZE_MAX && ash_lexer_peek(lexer, 0u) == '\\') {
+                    /* The pair leaves one backslash in the child. Quote its
+                     * decoded operand, not the second physical backslash. */
+                    (void)ash_lexer_advance(lexer);
+                    ash_lexer_skip_line_continuations(lexer);
+                    size_t operand = ash_matched_backquote_byte_position(lexer, lexer->offset, stack.frames[active->backquote_owner].backquote_escape_double_quote);
+                    ash_lexer_advance_count(lexer, operand - lexer->offset);
+                    if (ash_lexer_peek(lexer, 0u) == '\n') {
+                        (void)ash_lexer_advance(lexer);
+                        continue; /* A continuation is not a quoted delimiter byte. */
+                    }
+                }
+                if (ash_lexer_at_end(lexer))
+                    break;
+                char escaped = ash_lexer_advance(lexer);
+                document->word_started = true;
+                document->quoted = true;
+                if (!bx_text_buffer_append_char(&document->delimiter, escaped))
+                    goto out_of_memory;
+                continue;
+            }
+            document->word_started = true;
             if (ch == '$' && ash_matched_take_pid(lexer, false, active->backquote_owner != SIZE_MAX)) {
                 if (!bx_text_buffer_append_span(&document->delimiter, "$$", 2u))
                     goto out_of_memory;
@@ -1373,18 +1401,6 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
             enum ash_matched_frame_kind nested;
             bool raw = false;
             bool push = true;
-            if (ch == '\\') {
-                document->quoted = true;
-                (void)ash_lexer_advance(lexer);
-                if (ash_lexer_at_end(lexer)) {
-                    break;
-                }
-                char escaped = ash_lexer_advance(lexer);
-                if (!bx_text_buffer_append_char(&document->delimiter, escaped)) {
-                    goto out_of_memory;
-                }
-                continue;
-            }
             if (ch == '\'') {
                 nested = ASH_MATCH_SINGLE_QUOTE;
             }
