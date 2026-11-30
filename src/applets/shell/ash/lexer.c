@@ -2384,6 +2384,12 @@ static enum ash_lexer_result ash_lexer_scan_double_quote(struct ash_lexer* lexer
             }
         }
         if (ch == '$') {
+            /* A locale quote in parsed arithmetic uses the untranslated
+             * double-quoted spelling. Let the normal quote path read it. */
+            if (arithmetic_quotes && !inner_quote && lexer->word_source == ASH_WORD_SOURCE_COMMAND && ash_lexer_peek_logical(lexer, 1u) == '"') {
+                (void)ash_lexer_advance(lexer);
+                continue;
+            }
             bool document_parameter = here_document && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES) != 0u && ash_lexer_starts_with(lexer, "${");
             enum ash_lexer_result result = ash_lexer_scan_dollar(lexer, word, here_document && !document_parameter ? ASH_QUOTE_NONE : quote, delimited, NULL);
             if (result != ASH_LEXER_TOKEN) {
