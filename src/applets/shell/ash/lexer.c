@@ -1726,6 +1726,12 @@ static enum ash_lexer_result ash_lexer_scan_matched(
          * in expansion-only input do not introduce dollar quotes. */
         bool expansion_only = lexer->word_source != ASH_WORD_SOURCE_COMMAND && active->input_owner == SIZE_MAX;
         bool bash_parameter = frame == ASH_MATCH_PARAMETER && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
+        /* In a POSIX operand, both dollars belong to the PID parameter.
+         * The second one cannot open a quote or a nested expansion. */
+        if (frame == ASH_MATCH_PARAMETER && !bash_parameter && ch == '$' && ash_lexer_starts_with(lexer, "$$")) {
+            ash_lexer_advance_logical_count(lexer, 2u);
+            continue;
+        }
         bool parameter_double_quotes = active->parameter_mode == ASH_OPERAND_DOUBLE_QUOTED;
         bool dollar_quotes = active->parameter_mode != ASH_OPERAND_EXPANSION_MESSAGE && (!parameter_double_quotes || (bash_parameter && !expansion_only)) && !literal_arithmetic_quotes &&
                              !(expansion_only && active->arithmetic_context);
