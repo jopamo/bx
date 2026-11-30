@@ -1121,8 +1121,7 @@ static int ash_word_append_matched_span(struct ash_word* word,
 
 static bool ash_matched_comment_separator(const struct ash_lexer* lexer, size_t distance) {
     char ch = ash_lexer_peek_logical(lexer, distance);
-    return ash_lexer_blank_width(lexer, distance) != 0u || ch == '\n' ||
-        strchr("&|;<>", ch) != NULL;
+    return ash_lexer_blank_width(lexer, distance) != 0u || ch == '\n' || strchr("&|;<>()", ch) != NULL;
 }
 
 static enum ash_reserved_word ash_lexer_matched_reserved_word(const struct ash_lexer* lexer) {
@@ -1130,13 +1129,13 @@ static enum ash_reserved_word ash_lexer_matched_reserved_word(const struct ash_l
     size_t length = 0u;
     while (length < sizeof(spelling) - 1u) {
         char ch = ash_lexer_peek_logical(lexer, length);
-        if (ch == '\0' || ash_matched_comment_separator(lexer, length) || ch == '(' || ch == ')') {
+        if (ch == '\0' || ash_matched_comment_separator(lexer, length)) {
             return ash_reserved_word_from_span(spelling, length);
         }
         spelling[length++] = ch;
     }
     char next = ash_lexer_peek_logical(lexer, length);
-    return next == '\0' || ash_matched_comment_separator(lexer, length) || next == '(' || next == ')' ? ash_reserved_word_from_span(spelling, length) : ASH_RESERVED_NONE;
+    return next == '\0' || ash_matched_comment_separator(lexer, length) ? ash_reserved_word_from_span(spelling, length) : ASH_RESERVED_NONE;
 }
 
 static bool ash_lexer_word_boundary(const struct ash_lexer* lexer);
