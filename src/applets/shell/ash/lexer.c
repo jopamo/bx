@@ -1198,6 +1198,35 @@ static const struct ash_matched_frame* ash_matched_enclosing_backquote(const str
     return owner == SIZE_MAX ? NULL : &stack->frames[owner];
 }
 
+/* Consume an escape in the child's delimiter word. An exposed dollar or
+ * double quote is still syntax: leave it for normal frame dispatch. */
+static bool ash_matched_delimiter_escape(struct ash_lexer* lexer, struct ash_matched_document* document, const struct ash_matched_frame* backquote, bool double_quote) {
+    (void)ash_lexer_advance(lexer);
+    char next = ash_lexer_peek(lexer, 0u);
+    if (backquote != NULL) {
+        if (next == '$' || (next == '"' && backquote->backquote_escape_double_quote))
+            return true;
+        if (next == '\\') {
+            /* The pair leaves one child backslash. Find its decoded operand. */
+            (void)ash_lexer_advance(lexer);
+            ash_lexer_skip_line_continuations(lexer);
+            size_t operand = ash_matched_backquote_byte_position(lexer, lexer->offset, backquote->backquote_escape_double_quote);
+            ash_lexer_advance_count(lexer, operand - lexer->offset);
+            next = ash_lexer_peek(lexer, 0u);
+            if (next == '\n') {
+                (void)ash_lexer_advance(lexer);
+                return true;
+            }
+        }
+    }
+    if (ash_lexer_at_end(lexer))
+        return true;
+    char byte = !double_quote || ash_backquote_escape(next, true) ? ash_lexer_advance(lexer) : '\\';
+    document->word_started = true;
+    document->quoted = true;
+    return bx_text_buffer_append_char(&document->delimiter, byte);
+}
+
 static bool ash_matched_append_delimiter_span(const struct ash_lexer* lexer, const struct ash_matched_stack* stack, const struct ash_matched_frame* part) {
     struct bx_text_buffer* delimiter = &stack->frames[part->delimiter_owner].delimiter->delimiter;
     const struct ash_matched_frame* backquote = ash_matched_enclosing_backquote(stack, part->delimiter_owner);
@@ -1364,31 +1393,8 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 }
                 continue;
             }
-            /* Only a surviving child backslash quotes a delimiter byte. */
-            if (active->backquote_owner != SIZE_MAX && ch == '\\' && ash_lexer_peek(lexer, 1u) == '$') {
-                (void)ash_lexer_advance(lexer);
-                ch = '$';
-            }
             if (ch == '\\') {
-                (void)ash_lexer_advance(lexer);
-                if (active->backquote_owner != SIZE_MAX && ash_lexer_peek(lexer, 0u) == '\\') {
-                    /* The pair leaves one backslash in the child. Quote its
-                     * decoded operand, not the second physical backslash. */
-                    (void)ash_lexer_advance(lexer);
-                    ash_lexer_skip_line_continuations(lexer);
-                    size_t operand = ash_matched_backquote_byte_position(lexer, lexer->offset, stack.frames[active->backquote_owner].backquote_escape_double_quote);
-                    ash_lexer_advance_count(lexer, operand - lexer->offset);
-                    if (ash_lexer_peek(lexer, 0u) == '\n') {
-                        (void)ash_lexer_advance(lexer);
-                        continue; /* A continuation is not a quoted delimiter byte. */
-                    }
-                }
-                if (ash_lexer_at_end(lexer))
-                    break;
-                char escaped = ash_lexer_advance(lexer);
-                document->word_started = true;
-                document->quoted = true;
-                if (!bx_text_buffer_append_char(&document->delimiter, escaped))
+                if (!ash_matched_delimiter_escape(lexer, document, ash_matched_enclosing_backquote(&stack, stack.count - 1u), false))
                     goto out_of_memory;
                 continue;
             }
@@ -1634,19 +1640,13 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
             frame == ASH_MATCH_LOCALE_QUOTE) {
             struct ash_matched_document* delimiter_document = active->delimiter_owner == SIZE_MAX ? NULL : stack.frames[active->delimiter_owner].delimiter;
             if (ch == '\\') {
-                char next = ash_lexer_peek(lexer, 1u);
-                if (next != '\0' &&
-                    strchr("$`\"\\", next) != NULL) {
-                    if (delimiter_document != NULL && !bx_text_buffer_append_char(&delimiter_document->delimiter, next)) {
+                if (delimiter_document != NULL) {
+                    if (!ash_matched_delimiter_escape(lexer, delimiter_document, ash_matched_enclosing_backquote(&stack, active->delimiter_owner), true))
                         goto out_of_memory;
-                    }
-                    ash_lexer_advance_count(lexer, 2u);
                 }
                 else {
-                    if (delimiter_document != NULL && !bx_text_buffer_append_char(&delimiter_document->delimiter, ch)) {
-                        goto out_of_memory;
-                    }
-                    (void)ash_lexer_advance(lexer);
+                    char next = ash_lexer_peek(lexer, 1u);
+                    ash_lexer_advance_count(lexer, next != '\0' && strchr("$`\"\\", next) != NULL ? 2u : 1u);
                 }
                 continue;
             }
@@ -1658,7 +1658,8 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
                 continue;
             }
 
-            if (ch == '$' && ash_matched_take_pid(lexer, delimiter_document == NULL && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES), false)) {
+            if (ch == '$' && ash_matched_take_pid(lexer, delimiter_document == NULL && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES),
+                                                  delimiter_document != NULL && active->backquote_owner != SIZE_MAX)) {
                 if (delimiter_document != NULL && !bx_text_buffer_append_span(&delimiter_document->delimiter, "$$", 2u))
                     goto out_of_memory;
                 continue;
