@@ -2,6 +2,7 @@
 
 #if BX_ENABLE_FAULT_INJECTION
 #include <stdatomic.h>
+#include <stddef.h>
 
 static atomic_bool bx_fault_injection_runtime_enabled;
 static bx_fault_injection_decide_fn bx_fault_injection_decide;

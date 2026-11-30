@@ -2,6 +2,7 @@
 
 #if BX_ENABLE_SYSCALL_COUNTERS
 #include <stdatomic.h>
+#include <stddef.h>
 
 static atomic_bool bx_syscall_counter_runtime_enabled;
 static bx_syscall_counter_note_fn bx_syscall_counter_note;

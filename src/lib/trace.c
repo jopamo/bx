@@ -2,6 +2,7 @@
 
 #if BX_ENABLE_TRACEPOINTS
 #include <stdatomic.h>
+#include <stddef.h>
 
 static atomic_bool bx_trace_runtime_enabled;
 
