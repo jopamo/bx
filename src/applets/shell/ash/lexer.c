@@ -1183,32 +1183,38 @@ static int ash_matched_push_delimiter_part(struct ash_lexer* lexer, struct ash_m
     return 0;
 }
 
-static bool ash_matched_append_delimiter_span(struct ash_lexer* lexer, struct bx_text_buffer* delimiter, size_t start, size_t length, bool dollar_single) {
-    const char* source = lexer->input + start;
-    struct bx_text_buffer normalized = {0};
-    if (lexer->word_source == ASH_WORD_SOURCE_DOCUMENT && ash_here_document_needs_normalization(source, length, false, lexer->here_document_strip_tabs, false)) {
-        if (!bx_text_buffer_append_span(&normalized, source, length)) {
-            bx_text_buffer_destroy(&normalized);
-            return false;
-        }
-        normalized.length = ash_here_document_normalize_span(normalized.data, normalized.length, false, lexer->here_document_strip_tabs, false);
-        source = normalized.data;
-        length = normalized.length;
+static const struct ash_matched_frame* ash_matched_enclosing_backquote(const struct ash_matched_stack* stack, size_t index) {
+    for (size_t i = index + 1u; i > 0u; i--) {
+        if (stack->frames[i - 1u].kind == ASH_MATCH_BACKQUOTE)
+            return &stack->frames[i - 1u];
     }
-    bool appended = dollar_single ? ash_quote_append_dollar_single(delimiter, source, length) : bx_text_buffer_append_span(delimiter, source, length);
+    return NULL;
+}
+
+static bool ash_matched_append_delimiter_span(const struct ash_lexer* lexer, const struct ash_matched_stack* stack, const struct ash_matched_frame* part) {
+    struct bx_text_buffer* delimiter = &stack->frames[part->delimiter_owner].delimiter->delimiter;
+    const struct ash_matched_frame* backquote = ash_matched_enclosing_backquote(stack, part->delimiter_owner);
+    const char* source = lexer->input + part->capture_start;
+    size_t length = lexer->offset - part->capture_start - 1u; /* exclude closing apostrophe */
+    struct bx_text_buffer normalized = {0};
+    bool fold_document = lexer->word_source == ASH_WORD_SOURCE_DOCUMENT && ash_here_document_needs_normalization(source, length, false, lexer->here_document_strip_tabs, false);
+    if (fold_document || (backquote != NULL && ash_backquote_first_escape(source, length, backquote->backquote_escape_double_quote) != length)) {
+        if (!bx_text_buffer_append_span(&normalized, source, length))
+            return false;
+        if (fold_document)
+            length = ash_here_document_normalize_span(normalized.data, length, false, lexer->here_document_strip_tabs, false);
+        if (backquote != NULL)
+            length = ash_backquote_decode(normalized.data, length, 0u, backquote->backquote_escape_double_quote);
+        source = normalized.data;
+    }
+    bool appended = part->kind == ASH_MATCH_ANSI_C_QUOTE ? ash_quote_append_dollar_single(delimiter, source, length) : bx_text_buffer_append_span(delimiter, source, length);
     bx_text_buffer_destroy(&normalized);
     return appended;
 }
 
 static enum ash_lexer_result ash_matched_read_documents(struct ash_lexer* lexer, struct ash_matched_stack* stack, size_t input_owner) {
     struct ash_matched_frame* owner = &stack->frames[input_owner];
-    const struct ash_matched_frame* backquote = NULL;
-    for (size_t i = input_owner + 1u; i > 0u; i--) {
-        if (stack->frames[i - 1u].kind == ASH_MATCH_BACKQUOTE) {
-            backquote = &stack->frames[i - 1u];
-            break;
-        }
-    }
+    const struct ash_matched_frame* backquote = ash_matched_enclosing_backquote(stack, input_owner);
     struct bx_text_buffer decoded_line = {0};
     struct bx_text_buffer logical_line;
     bx_text_buffer_init(&logical_line);
@@ -1408,8 +1414,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
         if (frame == ASH_MATCH_SINGLE_QUOTE) {
             (void)ash_lexer_advance(lexer);
             if (ch == '\'') {
-                if (active->delimiter_owner != SIZE_MAX &&
-                    !ash_matched_append_delimiter_span(lexer, &stack.frames[active->delimiter_owner].delimiter->delimiter, active->capture_start, lexer->offset - active->capture_start - 1u, false)) {
+                if (active->delimiter_owner != SIZE_MAX && !ash_matched_append_delimiter_span(lexer, &stack, active)) {
                     goto out_of_memory;
                 }
                 if (!ash_matched_pop(&stack, lexer)) {
@@ -1425,8 +1430,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
             else {
                 (void)ash_lexer_advance(lexer);
                 if (ch == '\'') {
-                    if (active->delimiter_owner != SIZE_MAX && !ash_matched_append_delimiter_span(lexer, &stack.frames[active->delimiter_owner].delimiter->delimiter, active->capture_start,
-                                                                                                  lexer->offset - active->capture_start - 1u, true)) {
+                    if (active->delimiter_owner != SIZE_MAX && !ash_matched_append_delimiter_span(lexer, &stack, active)) {
                         goto out_of_memory;
                     }
                     if (!ash_matched_pop(&stack, lexer)) {
