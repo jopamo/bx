@@ -88,6 +88,12 @@ struct ash_operand_quotes {
     bool escaped_brace; /* The closing delimiter occupies two source bytes. */
 };
 
+enum ash_word_source {
+    ASH_WORD_SOURCE_COMMAND = 0,
+    ASH_WORD_SOURCE_STRING,
+    ASH_WORD_SOURCE_DOCUMENT,
+};
+
 struct ash_word_part {
     enum ash_word_part_kind kind;
     enum ash_quote_kind quote;
@@ -99,8 +105,8 @@ struct ash_word_part {
     /* Owned original spelling when normalization removes bytes. */
     char* raw_source;
     size_t raw_length;
-    /* Retain body-reading policy when re-lexing nested operands. */
-    bool here_document_source;
+    /* Retain the input context when re-lexing nested operands. */
+    enum ash_word_source word_source;
     bool here_document_strip_tabs;
     struct ash_operand_quotes operand_quotes;
     /* Outer double-quote escape context for backquotes or parameter operands. */

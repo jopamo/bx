@@ -116,7 +116,7 @@ int ash_word_clone(struct ash_word* destination, const struct ash_word* source) 
             ash_word_destroy(destination);
             return -1;
         }
-        destination->parts[i].here_document_source = part->here_document_source;
+        destination->parts[i].word_source = part->word_source;
         destination->parts[i].here_document_strip_tabs = part->here_document_strip_tabs;
         destination->parts[i].operand_quotes = part->operand_quotes;
         destination->parts[i].backquote_escape_double_quote = part->backquote_escape_double_quote;

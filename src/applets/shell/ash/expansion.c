@@ -616,7 +616,7 @@ static bool ash_scan_operand_span(struct ash_shell* shell, const struct ash_word
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, origin, source, position);
     lexer.options = ash_shell_expansion_lexer_options(shell);
-    lexer.here_document_source = part->here_document_source;
+    lexer.word_source = part->word_source;
     lexer.here_document_strip_tabs = part->here_document_strip_tabs;
     if (!ash_lexer_discard_remaining(&lexer)) {
         ash_diag_expansion(shell, "parameter operand source position overflow");
@@ -1147,7 +1147,7 @@ static bool ash_operand_frames_push_arithmetic(struct ash_shell* shell, struct a
     struct ash_lexer lexer;
     ash_lexer_init_at(&lexer, origin, source, position);
     lexer.options = ash_shell_expansion_lexer_options(shell);
-    lexer.here_document_source = part->here_document_source;
+    lexer.word_source = part->word_source;
     lexer.here_document_strip_tabs = part->here_document_strip_tabs;
     if (!ash_lexer_discard_remaining(&lexer)) {
         ash_diag_expansion(shell, "arithmetic operand source position overflow");
@@ -1761,7 +1761,7 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     else if ((double_quoted || joined_header) && bash_words) {
         mode = double_quoted ? ASH_OPERAND_BASH_DOUBLE_QUOTED : ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
     }
-    else if (diagnostic && part->here_document_source) {
+    else if (diagnostic && part->word_source == ASH_WORD_SOURCE_DOCUMENT) {
         mode = ASH_OPERAND_DOCUMENT_MESSAGE;
     }
     else if (double_quoted) {

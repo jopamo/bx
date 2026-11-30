@@ -90,7 +90,7 @@ struct ash_lexer {
     size_t line;
     size_t column;
     struct ash_lexer_options options;
-    bool here_document_source;
+    enum ash_word_source word_source;
     bool here_document_strip_tabs;
     struct ash_here_document_read_state here_document_read;
     bool ended_with_line_continuation;
