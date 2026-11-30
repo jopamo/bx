@@ -266,13 +266,14 @@ enum ash_comment_source {
 
 static void ash_lexer_skip_comment(struct ash_lexer* lexer, enum ash_comment_source source) {
     assert(ash_lexer_peek(lexer, 0u) == '#');
+    bool fold_continuations = source != ASH_COMMENT_COMMAND || lexer->word_source == ASH_WORD_SOURCE_DOCUMENT;
     while (!ash_lexer_at_end(lexer)) {
         char ch = ash_lexer_peek(lexer, 0u);
         if (ch == '\n' || (source == ASH_COMMENT_BACKQUOTE_BODY && ch == '`'))
             break;
-        /* Outer escape removal precedes the child's comment. An escaped
-         * newline disappears; one following a backslash pair survives. */
-        if (source != ASH_COMMENT_COMMAND && ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0')
+        /* A containing document or backquote removes continuations before
+         * the child reads its comment. Ordinary command input does not. */
+        if (fold_continuations && ch == '\\' && ash_lexer_peek(lexer, 1u) != '\0')
             ash_lexer_advance_count(lexer, 2u);
         else
             (void)ash_lexer_advance(lexer);
