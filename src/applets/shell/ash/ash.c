@@ -1022,11 +1022,7 @@ static int ash_builtin_exec(struct ash_shell* shell, const struct ash_command* c
     char** argv = &command->words[1];
     struct ash_command_resolution resolution =
         ash_command_resolve_external(argv[0]);
-    int status = ash_external_command_exec(
-        shell,
-        argv,
-        &resolution
-    );
+    int status = ash_external_command_exec(shell, argv, &resolution, true);
     if (!command->regular_builtin_semantics && (shell->forked_execution || !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_INTERACTIVE))) {
         if (resolution.kind == ASH_COMMAND_EXPLICIT_PATH)
             ash_trap_exit_deactivate_for_exec(shell);
@@ -1741,11 +1737,7 @@ static int ash_execute_in_child(struct ash_shell* shell,
             applet_plan
         );
     }
-    return ash_external_command_exec(
-        shell,
-        command->words,
-        resolution
-    );
+    return ash_external_command_exec(shell, command->words, resolution, false);
 }
 
 static int ash_execute_builtin_current(struct ash_shell* shell, const struct ash_command* command, const struct ash_command_resolution* resolution) {

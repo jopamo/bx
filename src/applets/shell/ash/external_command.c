@@ -69,7 +69,7 @@ int ash_external_command_remember(struct ash_shell* shell, const char* name, boo
     return error;
 }
 
-static int ash_external_path_search(struct ash_shell* shell, char** argv, const char* command, bool default_path) {
+static int ash_external_path_search(struct ash_shell* shell, char** argv, const char* command, bool default_path, bool via_exec_builtin) {
     /*
      * Command assignments have already been applied to the child environment,
      * so that value is the effective PATH for this invocation. Fall back to
@@ -106,7 +106,7 @@ static int ash_external_path_search(struct ash_shell* shell, char** argv, const 
         ash_command_resolution_not_found(command, lookup_error);
     if (failure.target.lookup_error == ENOENT ||
         failure.target.lookup_error == ENOTDIR) {
-        ash_exec_not_found(shell, failure.command_name);
+        ash_exec_not_found(shell, failure.command_name, via_exec_builtin);
         return 127;
     }
     ash_exec_error(
@@ -151,11 +151,7 @@ int ash_external_command_exec_fd_exact(
     return 126;
 }
 
-int ash_external_command_exec(
-    struct ash_shell* shell,
-    char** argv,
-    const struct ash_command_resolution* resolution
-) {
+int ash_external_command_exec(struct ash_shell* shell, char** argv, const struct ash_command_resolution* resolution, bool via_exec_builtin) {
     if (argv == NULL || argv[0] == NULL) {
         return 0;
     }
@@ -167,14 +163,14 @@ int ash_external_command_exec(
     struct ash_command_resolution effective = ash_external_effective(shell, resolution);
     switch (effective.kind) {
         case ASH_COMMAND_PATH_SEARCH:
-            return ash_external_path_search(shell, argv, resolution->command_name, resolution->default_path);
+            return ash_external_path_search(shell, argv, resolution->command_name, resolution->default_path, via_exec_builtin);
         case ASH_COMMAND_HASHED_EXTERNAL: {
             int error = bx_child_exec_file_argv_exact(effective.target.path, argv);
             if (error == ENOEXEC) {
                 ash_exec_error(shell, effective.target.path, error);
                 return 126;
             }
-            return ash_external_path_search(shell, argv, effective.command_name, false);
+            return ash_external_path_search(shell, argv, effective.command_name, false, via_exec_builtin);
         }
         case ASH_COMMAND_EXPLICIT_PATH:
             return ash_external_command_exec_exact(
@@ -186,7 +182,7 @@ int ash_external_command_exec(
         case ASH_COMMAND_NOT_FOUND:
             if (resolution->target.lookup_error == ENOENT ||
                 resolution->target.lookup_error == ENOTDIR) {
-                ash_exec_not_found(shell, resolution->command_name);
+                ash_exec_not_found(shell, resolution->command_name, via_exec_builtin);
                 return 127;
             }
             ash_exec_error(

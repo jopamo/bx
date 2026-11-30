@@ -31,9 +31,6 @@ void ash_exec_error(
     const char* subject,
     int error
 );
-void ash_exec_not_found(
-    const struct ash_shell* shell,
-    const char* command
-);
+void ash_exec_not_found(const struct ash_shell* shell, const char* command, bool via_exec_builtin);
 
 #endif /* BX_APPLETS_SHELL_ASH_DIAGNOSTIC_H */

@@ -232,9 +232,9 @@ void ash_exec_error(
     ash_diag(shell, "%s: %s", subject, bx_strerror(error));
 }
 
-void ash_exec_not_found(
-    const struct ash_shell* shell,
-    const char* command
-) {
-    ash_diag(shell, "%s: not found", command);
+void ash_exec_not_found(const struct ash_shell* shell, const char* command, bool via_exec_builtin) {
+    if (ash_shell_policy_is_bash(&shell->policy))
+        ash_diag(shell, via_exec_builtin ? "exec: %s: not found" : "%s: command not found", command);
+    else
+        ash_diag(shell, "%s: not found", command);
 }
