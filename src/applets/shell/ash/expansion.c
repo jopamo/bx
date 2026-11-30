@@ -1755,7 +1755,10 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     bool diagnostic = bash_words && action == ASH_OPERAND_ERROR;
     bool double_quoted = ash_word_part_is_quoted(part) && action != ASH_OPERAND_REMOVE_PREFIX && action != ASH_OPERAND_REMOVE_SUFFIX && !diagnostic;
     enum ash_operand_quote_mode mode = ASH_OPERAND_UNQUOTED;
-    if ((double_quoted || joined_header) && bash_words) {
+    if (double_quoted && bash_words && part->here_document_source && !joined_header) {
+        mode = ASH_OPERAND_BASH_DOCUMENT_SCALAR;
+    }
+    else if ((double_quoted || joined_header) && bash_words) {
         mode = double_quoted ? ASH_OPERAND_BASH_DOUBLE_QUOTED : ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
     }
     else if (diagnostic && part->here_document_source) {
