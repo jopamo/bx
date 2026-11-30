@@ -166,8 +166,8 @@ enum ash_operand_quote_mode {
     ASH_OPERAND_BASH_MATCHED_SCALAR,
     /* Outer quote removal exposes an unquoted pattern or diagnostic word. */
     ASH_OPERAND_BASH_DOCUMENT_UNQUOTED,
-    /* A direct document diagnostic has ordinary quotes, not dollar-quotes. */
-    ASH_OPERAND_DOCUMENT_MESSAGE,
+    /* In expansion-only input a diagnostic has ordinary quotes, not dollar-quotes. */
+    ASH_OPERAND_EXPANSION_MESSAGE,
 };
 /*
  * Scan a bounded parameter-operator operand, preserving internal quotes.

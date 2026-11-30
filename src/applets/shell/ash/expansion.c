@@ -1761,8 +1761,8 @@ static bool ash_parameter_operand_word(struct ash_shell* shell, const struct ash
     else if ((double_quoted || joined_header) && bash_words) {
         mode = double_quoted ? ASH_OPERAND_BASH_DOUBLE_QUOTED : ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
     }
-    else if (diagnostic && part->word_source == ASH_WORD_SOURCE_DOCUMENT) {
-        mode = ASH_OPERAND_DOCUMENT_MESSAGE;
+    else if (diagnostic && part->word_source != ASH_WORD_SOURCE_COMMAND) {
+        mode = ASH_OPERAND_EXPANSION_MESSAGE;
     }
     else if (double_quoted) {
         mode = part->backquote_escape_double_quote ? ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES : ASH_OPERAND_DOUBLE_QUOTED;

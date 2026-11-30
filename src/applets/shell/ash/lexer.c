@@ -656,7 +656,7 @@ struct ash_matched_frame {
     bool comments_enabled;
     bool comment_eligible;
     enum ash_quote_kind backquote_quote;
-    bool parameter_double_quotes;
+    enum ash_operand_quote_mode parameter_mode;
     bool arithmetic_context;
     bool commands_enabled;
     bool word_start;
@@ -808,7 +808,9 @@ static size_t ash_matched_opener_length(
     return 0u;
 }
 
-static bool ash_lexer_parameter_owns_quotes(const struct ash_lexer* lexer) {
+static enum ash_operand_quote_mode ash_lexer_parameter_mode(const struct ash_lexer* lexer, bool quoted, bool expansion_only) {
+    if (!quoted && !expansion_only)
+        return ASH_OPERAND_UNQUOTED;
     size_t position = lexer->offset;
     for (size_t i = 0u; i < 2u; i++) {
         (void)ash_lexer_peek_logical_at(lexer, &position);
@@ -832,14 +834,14 @@ static bool ash_lexer_parameter_owns_quotes(const struct ash_lexer* lexer) {
         ch = ash_lexer_peek_logical_at(lexer, &position);
     }
     if (ch == '#' || ch == '%')
-        return true;
-    if (!(lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES))
-        return false;
+        return ASH_OPERAND_UNQUOTED;
     if (ch == ':') {
         position++;
         ch = ash_lexer_peek_logical_at(lexer, &position);
     }
-    return ch == '?';
+    if (ch == '?' && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES))
+        return expansion_only ? ASH_OPERAND_EXPANSION_MESSAGE : ASH_OPERAND_UNQUOTED;
+    return quoted ? ASH_OPERAND_DOUBLE_QUOTED : ASH_OPERAND_UNQUOTED;
 }
 
 static int ash_lexer_push_matched_frame(
@@ -847,16 +849,16 @@ static int ash_lexer_push_matched_frame(
     struct ash_matched_stack* stack,
     enum ash_matched_frame_kind frame
 ) {
-    bool parameter_double_quotes = false;
+    enum ash_operand_quote_mode parameter_mode = ASH_OPERAND_UNQUOTED;
     if (frame == ASH_MATCH_PARAMETER && stack->count != 0u) {
         const struct ash_matched_frame* parent = &stack->frames[stack->count - 1u];
-        parameter_double_quotes = (parent->kind == ASH_MATCH_DOUBLE_QUOTE || parent->kind == ASH_MATCH_LOCALE_QUOTE || parent->parameter_double_quotes || parent->arithmetic_context) &&
-                                  !ash_lexer_parameter_owns_quotes(lexer);
+        bool quoted = parent->kind == ASH_MATCH_DOUBLE_QUOTE || parent->kind == ASH_MATCH_LOCALE_QUOTE || parent->parameter_mode == ASH_OPERAND_DOUBLE_QUOTED || parent->arithmetic_context;
+        parameter_mode = ash_lexer_parameter_mode(lexer, quoted, lexer->word_source != ASH_WORD_SOURCE_COMMAND && parent->input_owner == SIZE_MAX);
     }
     if (ash_matched_stack_push(stack, frame) != 0) {
         return -1;
     }
-    stack->frames[stack->count - 1u].parameter_double_quotes = parameter_double_quotes;
+    stack->frames[stack->count - 1u].parameter_mode = parameter_mode;
     for (size_t i = 0u; i < ash_matched_opener_length(frame); i++) {
         (void)ash_lexer_advance_logical(lexer);
     }
@@ -1221,7 +1223,8 @@ static enum ash_lexer_result ash_lexer_scan_matched(
     size_t start = lexer->offset;
     struct ash_matched_stack stack;
     ash_matched_stack_init(&stack);
-    bool parameter_double_quotes = root == ASH_MATCH_PARAMETER && (quote == ASH_QUOTE_DOUBLE || quote == ASH_QUOTE_LOCALE) && !ash_lexer_parameter_owns_quotes(lexer);
+    enum ash_operand_quote_mode parameter_mode =
+        root == ASH_MATCH_PARAMETER ? ash_lexer_parameter_mode(lexer, quote == ASH_QUOTE_DOUBLE || quote == ASH_QUOTE_LOCALE, lexer->word_source != ASH_WORD_SOURCE_COMMAND) : ASH_OPERAND_UNQUOTED;
     if (ash_lexer_push_matched_frame(lexer, &stack, root) != 0) {
         ash_matched_stack_destroy(&stack);
         return ash_lexer_fail(
@@ -1231,7 +1234,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(
             "out of memory"
         );
     }
-    stack.frames[0].parameter_double_quotes = parameter_double_quotes;
+    stack.frames[0].parameter_mode = parameter_mode;
     size_t body_start = lexer->offset;
     size_t body_end = body_start;
     enum ash_lexer_result scanner_result = ASH_LEXER_ERROR;
@@ -1719,18 +1722,20 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         }
 
         enum ash_matched_frame_kind nested;
-        /* Dollar quotes belong to tokenized command input, not an arithmetic
-         * span inside a prompt, startup filename or document body. */
+        /* A pattern owns its quote forms. Arithmetic and diagnostic words
+         * in expansion-only input do not introduce dollar quotes. */
         bool expansion_only = lexer->word_source != ASH_WORD_SOURCE_COMMAND && active->input_owner == SIZE_MAX;
         bool bash_parameter = frame == ASH_MATCH_PARAMETER && (lexer->options.flags & ASH_LEXER_BASH_EXPANSION_QUOTES);
-        bool dollar_quotes = (!active->parameter_double_quotes || (bash_parameter && !expansion_only)) && !literal_arithmetic_quotes && !(expansion_only && active->arithmetic_context);
+        bool parameter_double_quotes = active->parameter_mode == ASH_OPERAND_DOUBLE_QUOTED;
+        bool dollar_quotes = active->parameter_mode != ASH_OPERAND_EXPANSION_MESSAGE && (!parameter_double_quotes || (bash_parameter && !expansion_only)) && !literal_arithmetic_quotes &&
+                             !(expansion_only && active->arithmetic_context);
         if (ch == '$' && ash_lexer_dollar_frame(lexer, dollar_quotes, &nested)) {
             if (ash_lexer_push_matched_frame(lexer, &stack, nested) != 0) {
                 goto out_of_memory;
             }
             continue;
         }
-        if (!active->parameter_double_quotes && !active->arithmetic_context && ash_lexer_starts_process_substitution(lexer)) {
+        if (!parameter_double_quotes && !active->arithmetic_context && ash_lexer_starts_process_substitution(lexer)) {
             if (ash_lexer_push_matched_frame(
                     lexer,
                     &stack,
@@ -1742,7 +1747,7 @@ static enum ash_lexer_result ash_lexer_scan_matched(
         }
         /* Apostrophes shield braces while matching a Bash parameter operand,
          * but are still data when the selected scalar word expands. */
-        if (ch == '\'' && (!active->parameter_double_quotes || bash_parameter) && !literal_arithmetic_quotes) {
+        if (ch == '\'' && (!parameter_double_quotes || bash_parameter) && !literal_arithmetic_quotes) {
             if (ash_lexer_push_matched_frame(
                     lexer,
                     &stack,
@@ -2587,11 +2592,11 @@ static enum ash_lexer_result ash_lexer_scan_document_operand_text(struct ash_lex
 
 static enum ash_lexer_result ash_lexer_scan_parameter_operand_parts(struct ash_lexer* lexer, struct ash_word* word, enum ash_operand_quote_mode mode, const struct ash_operand_quotes* quotes) {
     bool document_unquoted = mode == ASH_OPERAND_BASH_DOCUMENT_UNQUOTED;
-    bool double_quoted = mode != ASH_OPERAND_UNQUOTED && mode != ASH_OPERAND_DOCUMENT_MESSAGE && !document_unquoted;
+    bool double_quoted = mode != ASH_OPERAND_UNQUOTED && mode != ASH_OPERAND_EXPANSION_MESSAGE && !document_unquoted;
     bool backquote_escape_double_quote = mode == ASH_OPERAND_DOUBLE_QUOTED_BACKQUOTES;
     bool matched_scalar = mode == ASH_OPERAND_BASH_MATCHED_SCALAR;
     bool bash_quotes = mode == ASH_OPERAND_BASH_DOUBLE_QUOTED || matched_scalar || document_unquoted;
-    bool dollar_quotes = !double_quoted && !document_unquoted && mode != ASH_OPERAND_DOCUMENT_MESSAGE;
+    bool dollar_quotes = !double_quoted && !document_unquoted && mode != ASH_OPERAND_EXPANSION_MESSAGE;
     bool inner_quote = bash_quotes && quotes != NULL && quotes->start;
     size_t raw_end = 0u;
     while (!ash_lexer_at_end(lexer)) {
