@@ -45,8 +45,10 @@ struct ash_command {
     size_t redir_cap;
     /* Substitution status carried into the next expansion phase. */
     int substitution_status;
-    /* The command utility removes special-builtin invocation properties. */
+    /* An explicit command or builtin prefix removes special-builtin invocation properties. */
     bool regular_builtin_semantics;
+    /* Redirections belong to the outer builtin even when its operand is exec. */
+    bool via_builtin;
     /* Each named command's execution view borrows its original expanded
      * words for tracing, including any command utility prefixes. */
     const struct ash_command* trace_source;

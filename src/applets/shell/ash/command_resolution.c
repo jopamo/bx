@@ -16,6 +16,7 @@ static const struct ash_builtin_definition ash_builtins[] = {
     {".", ASH_BUILTIN_DOT},
     {"alias", ASH_BUILTIN_ALIAS},
     {"break", ASH_BUILTIN_BREAK},
+    {"builtin", ASH_BUILTIN_BUILTIN},
     {"continue", ASH_BUILTIN_CONTINUE},
     {"command", ASH_BUILTIN_COMMAND},
     {"eval", ASH_BUILTIN_EVAL},
@@ -64,6 +65,7 @@ static enum ash_command_resolution_kind ash_builtin_resolution_kind(
         case ASH_BUILTIN_TRAP:
             return ASH_COMMAND_SPECIAL_BUILTIN;
         case ASH_BUILTIN_ALIAS:
+        case ASH_BUILTIN_BUILTIN:
         case ASH_BUILTIN_CD:
         case ASH_BUILTIN_COMMAND:
         case ASH_BUILTIN_GETOPTS:
@@ -82,9 +84,7 @@ static enum ash_command_resolution_kind ash_builtin_resolution_kind(
     return ASH_COMMAND_INVALID;
 }
 
-static const struct ash_builtin_definition* ash_builtin_find(
-    const char* name
-) {
+static const struct ash_builtin_definition* ash_builtin_find(const struct ash_shell* shell, const char* name) {
     if (name == NULL) {
         return NULL;
     }
@@ -92,6 +92,8 @@ static const struct ash_builtin_definition* ash_builtin_find(
          i < sizeof(ash_builtins) / sizeof(ash_builtins[0]);
          i++) {
         if (strcmp(name, ash_builtins[i].name) == 0) {
+            if (ash_builtins[i].builtin == ASH_BUILTIN_BUILTIN && (shell == NULL || !ash_shell_policy_is_bash(&shell->policy)))
+                return NULL;
             return &ash_builtins[i];
         }
     }
@@ -210,8 +212,7 @@ static struct ash_command_resolution ash_command_resolve_namespaces(const struct
         return external;
     }
 
-    const struct ash_builtin_definition* builtin =
-        ash_builtin_find(name);
+    const struct ash_builtin_definition* builtin = ash_builtin_find(shell, name);
     bool functions_first = shell != NULL &&
         ash_shell_policy_valid(&shell->policy) &&
         ash_shell_policy_is_bash(&shell->policy) &&
@@ -272,12 +273,13 @@ void ash_command_prefix_add(const struct ash_shell* shell, struct ash_command_pr
     if (prefix->state == ASH_COMMAND_PREFIX_COMPLETE) {
         return;
     }
+    bool builtin_only = prefix->state != ASH_COMMAND_PREFIX_NAME && prefix->target.target.builtin == ASH_BUILTIN_BUILTIN;
     if (prefix->state == ASH_COMMAND_PREFIX_OPTIONS) {
         if (strcmp(name, "--") == 0) {
             prefix->state = ASH_COMMAND_PREFIX_OPERAND;
             return;
         }
-        if (name[0] == '-' && name[1] != '\0') {
+        if (!builtin_only && name[0] == '-' && name[1] != '\0') {
             if (ash_command_options_add(&prefix->options, name + 1u)) {
                 return;
             }
@@ -290,12 +292,29 @@ void ash_command_prefix_add(const struct ash_shell* shell, struct ash_command_pr
         prefix->state = ASH_COMMAND_PREFIX_COMPLETE;
         return;
     }
-    prefix->via_command = prefix->state != ASH_COMMAND_PREFIX_NAME;
-    prefix->target = prefix->via_command ? ash_command_resolve_namespaces(shell, name, false, !prefix->options.default_path) : ash_command_resolve(shell, name);
+    if (builtin_only) {
+        const struct ash_builtin_definition* definition = ash_builtin_find(shell, name);
+        if (definition == NULL) {
+            /* Keep builtin as the target: it diagnoses the rejected operand
+             * after redirections, without falling through to another namespace. */
+            prefix->state = ASH_COMMAND_PREFIX_COMPLETE;
+            return;
+        }
+        prefix->target = ash_builtin_resolution(name, definition);
+        prefix->via_builtin = true;
+    }
+    else if (prefix->state != ASH_COMMAND_PREFIX_NAME) {
+        prefix->target = ash_command_resolve_namespaces(shell, name, false, !prefix->options.default_path);
+        prefix->via_command = true;
+    }
+    else {
+        prefix->target = ash_command_resolve(shell, name);
+    }
     prefix->target.default_path = prefix->options.default_path && prefix->target.kind == ASH_COMMAND_PATH_SEARCH;
     prefix->index = index;
-    prefix->state = ash_command_resolution_is_builtin(&prefix->target) && prefix->target.target.builtin == ASH_BUILTIN_COMMAND ? ASH_COMMAND_PREFIX_OPTIONS : ASH_COMMAND_PREFIX_COMPLETE;
-    if (prefix->state == ASH_COMMAND_PREFIX_OPTIONS) {
+    prefix->state = ASH_COMMAND_PREFIX_COMPLETE;
+    if (ash_command_resolution_is_builtin(&prefix->target) && (prefix->target.target.builtin == ASH_BUILTIN_COMMAND || prefix->target.target.builtin == ASH_BUILTIN_BUILTIN)) {
+        prefix->state = ASH_COMMAND_PREFIX_OPTIONS;
         prefix->options = (struct ash_command_options){0};
     }
 }

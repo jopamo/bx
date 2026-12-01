@@ -1582,8 +1582,26 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
     return status;
 }
 
+/* Successfully selected operands have already been resolved by the prefix scanner. */
+static int ash_builtin_unresolved(struct ash_shell* shell, const struct ash_command* command) {
+    size_t i = 1u;
+    if (i < command->word_count && strcmp(command->words[i], "--") == 0)
+        i++;
+    else if (i < command->word_count && command->words[i][0] == '-' && command->words[i][1] != '\0') {
+        ash_diag(shell, "builtin: -%c: invalid option", command->words[i][1]);
+        fputs("builtin: usage: builtin [shell-builtin [arg ...]]\n", stderr);
+        return 2;
+    }
+    if (i == command->word_count)
+        return 0;
+    ash_diag(shell, "builtin: %s: not a shell builtin", command->words[i]);
+    return 1;
+}
+
 static int ash_run_builtin(struct ash_shell* shell, enum ash_builtin_kind builtin, const struct ash_command* command) {
     switch (builtin) {
+        case ASH_BUILTIN_BUILTIN:
+            return ash_builtin_unresolved(shell, command);
         case ASH_BUILTIN_COMMAND:
             return ash_builtin_command(shell, command);
         case ASH_BUILTIN_ALIAS:
@@ -1826,7 +1844,7 @@ static int ash_execute_builtin_current(struct ash_shell* shell, const struct ash
     shell->exit_trap_defer_depth++;
     int status = ash_run_builtin(shell, resolution->target.builtin, command);
 
-    bool permanent_redirections = status == 0 && resolution->target.builtin == ASH_BUILTIN_EXEC && command->word_count == 1u;
+    bool permanent_redirections = !command->via_builtin && status == 0 && resolution->target.builtin == ASH_BUILTIN_EXEC && command->word_count == 1u;
     if (!permanent_redirections) {
         if (ash_redirection_transaction_rollback(shell, &saved) != 0) {
             status = 1;
@@ -2053,7 +2071,8 @@ static int ash_execute_command(
     prepared.trace_source = command;
     prepared.words += prefix.index;
     prepared.word_count -= prefix.index;
-    prepared.regular_builtin_semantics = prefix.via_command;
+    prepared.regular_builtin_semantics = prefix.via_command || prefix.via_builtin;
+    prepared.via_builtin = prefix.via_builtin;
     if (prefix.option_error_index != 0u)
         prepared.word_count = prefix.option_error_index - prefix.index + 1u;
     command = &prepared;
@@ -2438,7 +2457,7 @@ static enum ash_command_build_result ash_ast_simple_to_command(struct ash_shell*
             size_t index = command->word_count - 1u;
             ash_command_prefix_add(shell, &prefix, command->words[index], index);
         }
-        declaration_utility = ash_command_resolution_is_declaration_utility(&prefix.target);
+        declaration_utility = !prefix.via_builtin && ash_command_resolution_is_declaration_utility(&prefix.target);
         ash_expanded_fields_destroy(&fields);
     }
     for (size_t i = 0u; i < node->value.simple.count; i++) {

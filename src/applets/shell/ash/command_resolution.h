@@ -13,6 +13,7 @@ enum ash_builtin_kind {
     ASH_BUILTIN_INVALID = 0,
     ASH_BUILTIN_ALIAS,
     ASH_BUILTIN_COLON,
+    ASH_BUILTIN_BUILTIN,
     ASH_BUILTIN_CD,
     ASH_BUILTIN_COMMAND,
     ASH_BUILTIN_DOT,
@@ -108,6 +109,7 @@ struct ash_command_prefix {
     size_t index;
     enum ash_command_prefix_state state;
     bool via_command;
+    bool via_builtin;
     struct ash_command_options options;
     size_t option_error_index;
 };
