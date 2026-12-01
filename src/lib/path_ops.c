@@ -482,124 +482,78 @@ static char* bx_path_try_dup(const char* text) {
     return copy;
 }
 
-static const char* bx_path_current_user_home(bool* lookup_failed) {
-    uid_t uid = getuid();
-    struct passwd* entry;
-    do {
-        errno = 0;
-        entry = getpwuid(uid);
-    } while (entry == NULL && errno == EINTR);
-    *lookup_failed = entry == NULL && errno != 0;
-    return entry != NULL ? entry->pw_dir : NULL;
-}
-
-static const char* bx_path_named_user_home(
-    const char* name,
-    size_t length,
-    char** name_out,
-    bool* lookup_failed
-) {
-    size_t size = 0u;
-    if (!bx_checked_size_add(length, 1u, &size)) {
-        errno = EOVERFLOW;
-        return NULL;
-    }
-    char* copy = malloc(size);
-    if (copy == NULL) {
-        errno = ENOMEM;
-        return NULL;
-    }
-    memcpy(copy, name, length);
-    copy[length] = '\0';
-    *name_out = copy;
-
-    struct passwd* entry;
-    do {
-        errno = 0;
-        entry = getpwnam(copy);
-    } while (entry == NULL && errno == EINTR);
-    *lookup_failed = entry == NULL && errno != 0;
-    return entry != NULL ? entry->pw_dir : NULL;
-}
-
-char* bx_path_expand_tilde_dup(
-    const char* path,
-    const struct bx_path_tilde_context* context
-) {
-    if (path == NULL) {
-        errno = EINVAL;
-        return NULL;
-    }
-    if (path[0] != '~') {
-        return bx_path_try_dup(path);
-    }
-
-    const char* separator = strchr(path, '/');
-    size_t prefix_length = separator != NULL ?
-        (size_t)(separator - path) :
-        strlen(path);
-    const char* remainder = path + prefix_length;
-    const char* base = NULL;
-    char* user_name = NULL;
-    bool lookup_failed = false;
-    if (prefix_length == 1u) {
-        base = context != NULL && context->home != NULL ?
-            context->home :
-            bx_path_current_user_home(&lookup_failed);
-    }
-    else if (prefix_length == 2u && path[1] == '+') {
-        base = context != NULL ? context->current_directory : NULL;
-    }
-    else if (prefix_length == 2u && path[1] == '-') {
-        base = context != NULL ? context->previous_directory : NULL;
-    }
-    else {
-        base = bx_path_named_user_home(
-            path + 1u,
-            prefix_length - 1u,
-            &user_name,
-            &lookup_failed
-        );
-        if (base == NULL && user_name == NULL) {
-            return NULL;
-        }
-    }
-
-    if (lookup_failed) {
-        free(user_name);
-        return NULL;
-    }
-    if (base == NULL) {
-        free(user_name);
-        return bx_path_try_dup(path);
-    }
-
-    size_t length = 0u;
-    size_t size = 0u;
-    if (!bx_checked_size_add(
-            strlen(base),
-            strlen(remainder),
-            &length
-        ) ||
-        !bx_checked_size_add(length, 1u, &size)) {
-        free(user_name);
+static char* bx_path_tilde_result(const char* base, const char* remainder, const char* original) {
+    if (base == NULL)
+        return bx_path_try_dup(original);
+    size_t base_length = strlen(base), remainder_length = strlen(remainder), size;
+    if (!bx_checked_size_add(base_length, remainder_length, &size) || !bx_checked_size_add(size, 1u, &size)) {
         errno = EOVERFLOW;
         return NULL;
     }
     char* expanded = malloc(size);
-    if (expanded == NULL) {
-        free(user_name);
-        errno = ENOMEM;
+    if (expanded != NULL) {
+        memcpy(expanded, base, base_length);
+        memcpy(expanded + base_length, remainder, remainder_length + 1u);
+    }
+    return expanded;
+}
+
+static char* bx_path_account_tilde(const char* path, const char* remainder, const char* name) {
+    char local[1024];
+    char* buffer = local;
+    size_t size = sizeof(local);
+    uid_t uid = name == NULL ? getuid() : 0;
+    char* expanded = NULL;
+    for (;;) {
+        struct passwd entry, *found = NULL;
+        int error = name == NULL ? getpwuid_r(uid, &entry, buffer, size, &found) : getpwnam_r(name, &entry, buffer, size, &found);
+        if (error == 0) {
+            expanded = bx_path_tilde_result(found != NULL ? found->pw_dir : NULL, remainder, path);
+            break;
+        }
+        if (error == EINTR)
+            continue;
+        if (error != ERANGE || size >= 16u * 1024u * 1024u) {
+            errno = error;
+            break;
+        }
+        if (buffer != local)
+            free(buffer);
+        size *= 2u;
+        buffer = malloc(size);
+        if (buffer == NULL)
+            break;
+    }
+    if (buffer != local)
+        free(buffer);
+    return expanded;
+}
+
+char* bx_path_expand_tilde_dup(const char* path, const struct bx_path_tilde_context* context) {
+    if (path == NULL) {
+        errno = EINVAL;
         return NULL;
     }
-    size_t base_length = strlen(base);
-    memcpy(expanded, base, base_length);
-    memcpy(
-        expanded + base_length,
-        remainder,
-        strlen(remainder) + 1u
-    );
-    free(user_name);
+    if (path[0] != '~')
+        return bx_path_try_dup(path);
+    const char* remainder = path + strcspn(path, "/");
+    size_t length = (size_t)(remainder - path);
+    if (length == 1u) {
+        if (context != NULL && context->home != NULL)
+            return bx_path_tilde_result(context->home, remainder, path);
+        return bx_path_account_tilde(path, remainder, NULL);
+    }
+    if (length == 2u && (path[1] == '+' || path[1] == '-')) {
+        const char* base = context == NULL ? NULL : path[1] == '+' ? context->current_directory : context->previous_directory;
+        return bx_path_tilde_result(base, remainder, path);
+    }
+    if (*remainder == '\0')
+        return bx_path_account_tilde(path, remainder, path + 1u);
+    char* name = strndup(path + 1u, length - 1u);
+    if (name == NULL)
+        return NULL;
+    char* expanded = bx_path_account_tilde(path, remainder, name);
+    free(name);
     return expanded;
 }
 

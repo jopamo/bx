@@ -65,7 +65,8 @@ char* bx_path_join_root_relative(const char* root, const char* path);
 /*
  * Expands one leading shell-style tilde prefix without normalizing the rest
  * of the path. The returned path is owned by the caller. Unknown users and
- * unavailable ~+ or ~- values leave the input unchanged.
+ * unavailable ~+ or ~- values leave the input unchanged. Account lookups use
+ * at most 16 MiB of scratch space; larger records fail with ERANGE.
  */
 char* bx_path_expand_tilde_dup(
     const char* path,
