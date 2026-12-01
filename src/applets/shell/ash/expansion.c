@@ -916,6 +916,7 @@ struct ash_expansion_component {
     struct bx_text_buffer text;
     bool split;
     bool keep_spaces;
+    bool space_prefix; /* Unprotected separator before a member of unquoted $@. */
     bool quoted;
     bool new_field;
     size_t joined_end;
@@ -925,7 +926,9 @@ struct ash_expansion_component {
 
 struct ash_expansion_components {
     struct ash_expansion_component* values;
-    bool split_on_spaces;
+    /* Unquoted $@ uses the final IFS, or space if it is empty. A $* seen
+     * under empty IFS requires space even if a later part assigns IFS. */
+    enum { ASH_WORD_SPLIT_IFS, ASH_WORD_SPLIT_IFS_OR_SPACE, ASH_WORD_SPLIT_SPACE } split_mode;
     size_t count;
     size_t capacity;
 };
@@ -952,8 +955,8 @@ static bool ash_expansion_components_push(struct ash_shell* shell, struct ash_ex
     }
     /* Retain the existing per-segment C-string policy for decoded NULs. */
     text->length = strnlen(text->data != NULL ? text->data : "", text->length);
-    /* If an unquoted $* requests a space split, spaces in expansions
-     * made under empty IFS are still data, even if IFS changed later. */
+    /* Positional splitting preserves member and scalar spaces expanded
+     * under empty IFS, not the separators introduced between members. */
     bool keep_spaces = false;
     if (split && text->length != 0u && ash_shell_policy_is_bash(&shell->policy) && memchr(text->data, ' ', text->length) != NULL) {
         const char* ifs = ash_var_get(shell, "IFS");
@@ -2126,12 +2129,19 @@ static bool ash_split_candidate_append(struct ash_shell* shell, struct ash_split
     return true;
 }
 
+static size_t ash_component_delimiter_length(const char* ifs, size_t ifs_length, const struct ash_expansion_component* component, size_t position, bool keep_spaces) {
+    const char* text = component->text.data + position;
+    if (keep_spaces && *text == ' ' && !(position == 0u && component->space_prefix))
+        return 0u;
+    return ash_ifs_delimiter_length(ifs, ifs_length, text, component->text.length - position);
+}
+
 static bool ash_split_components(struct ash_shell* shell, const struct ash_expansion_components* components, struct ash_expanded_fields* fields, struct ash_expanded_fields* patterns) {
     const char* ifs = ash_var_get(shell, "IFS");
     if (ifs == NULL) {
         ifs = " \t\n";
     }
-    else if (components->split_on_spaces) {
+    else if (components->split_mode == ASH_WORD_SPLIT_SPACE || (components->split_mode == ASH_WORD_SPLIT_IFS_OR_SPACE && *ifs == '\0')) {
         ifs = " ";
     }
     size_t ifs_length = strlen(ifs);
@@ -2156,7 +2166,8 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
         }
         const char* text = component->text.data != NULL ? component->text.data : "";
         size_t length = component->text.length;
-        if (!component->split || ifs_length == 0u || (components->split_on_spaces && component->keep_spaces)) {
+        bool keep_spaces = component->keep_spaces && components->split_mode != ASH_WORD_SPLIT_IFS;
+        if (!component->split || ifs_length == 0u) {
             if (length != 0u || component->quoted) {
                 leading_end = 0u;
                 if (candidate.delimiter != ASH_SPLIT_NONE && !ash_split_candidate_emit(shell, &candidate, fields, patterns)) {
@@ -2168,7 +2179,7 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
         }
         else {
             for (size_t position = 0u; ok && position < length;) {
-                size_t delimiter = ash_ifs_delimiter_length(ifs, ifs_length, text + position, length - position);
+                size_t delimiter = ash_component_delimiter_length(ifs, ifs_length, component, position, keep_spaces);
                 if (delimiter != 0u) {
                     bool white = ash_ifs_whitespace(ifs, (unsigned char)text[position]);
                     /* Leading whitespace and one adjacent nonwhite delimiter
@@ -2206,7 +2217,7 @@ static bool ash_split_components(struct ash_shell* shell, const struct ash_expan
                 mbstate_t state = {0};
                 do {
                     position += ash_character_width(text + position, length - position, &state);
-                } while (position < length && ash_ifs_delimiter_length(ifs, ifs_length, text + position, length - position) == 0u);
+                } while (position < length && ash_component_delimiter_length(ifs, ifs_length, component, position, keep_spaces) == 0u);
                 ok = ash_split_candidate_append(shell, &candidate, patterns != NULL, text + start, position - start, false);
             }
         }
@@ -2679,18 +2690,25 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             /* Direct unquoted lists are joined before splitting. In
              * particular, a nonwhite IFS separator can create an empty field.
              * Unset IFS joins with space even if a later part assigns IFS. */
-            if (bash_list && !quoted && !frame->operand && (ifs == NULL || *ifs != '\0')) {
+            bool direct = bash_list && !quoted && !frame->operand;
+            bool at = ash_parameter_is(part, '@');
+            if (direct && (at || part->length == 2u) && components->split_mode == ASH_WORD_SPLIT_IFS)
+                components->split_mode = ASH_WORD_SPLIT_IFS_OR_SPACE;
+            if (direct && (ifs == NULL || *ifs != '\0')) {
                 /* Braced star splits as a scalar; unlike $* and $@ it does
                  * not trim leading IFS whitespace plus a nonwhite separator. */
-                positional_word |= part->length == 2u || ash_parameter_is(part, '@');
+                positional_word |= part->length == 2u || at;
                 if (!ash_append_positionals_joined(shell, ifs, &component) || !ash_expansion_components_push(shell, components, &component, true, false, false))
                     goto fail;
                 continue;
             }
-            if (!frame->operand && ifs != NULL && *ifs == '\0' && ash_parameter_is(part, '*'))
-                components->split_on_spaces = true;
+            /* The remaining direct list saw empty IFS. Do not commit an @
+             * boundary to a field before the remaining parts have expanded. */
+            bool spaced_at = direct && at;
+            if (direct && !at)
+                components->split_mode = ASH_WORD_SPLIT_SPACE;
             positional_word |= bash_list && ash_positional_reaches_word(frame, quoted, positionals != NULL && positionals->count != 0u);
-            bool bash_operand_at = bash_list && frame->operand && ash_parameter_is(part, '@');
+            bool bash_operand_at = bash_list && frame->operand && at;
             bool protect = quoted || (bash_operand_at && ash_operand_at_protects_members(ifs));
             bool rejoin = !quoted && protect && strchr(ifs, ' ') == NULL;
             /* One quoted member is still evidence of $@ for the enclosing
@@ -2700,9 +2718,12 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             if (protect && !rejoin && positionals != NULL && positionals->count > 1u)
                 frame->keep_at_fields = true;
             for (size_t j = 0u; positionals != NULL && j < positionals->count; j++) {
-                if (!ash_expansion_append_text(shell, &component, positionals->values[j]) || !ash_expansion_components_push(shell, components, &component, !protect, protect, j != 0u)) {
+                bool prefix = spaced_at && j != 0u;
+                if ((prefix && !ash_expansion_append_text(shell, &component, " ")) || !ash_expansion_append_text(shell, &component, positionals->values[j]) ||
+                    !ash_expansion_components_push(shell, components, &component, !protect, protect, !spaced_at && j != 0u)) {
                     goto fail;
                 }
+                components->values[components->count - 1u].space_prefix = prefix;
             }
             continue;
         }
