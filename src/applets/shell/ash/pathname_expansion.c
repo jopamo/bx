@@ -613,7 +613,7 @@ static int ash_pathname_execute_plan(
     return 0;
 }
 
-static bool ash_pathname_compare(const char* left, const char* right, int* order) {
+static bool ash_pathname_compare_names(const char* left, const char* right, int* order) {
     /* Preserve errno writes even when libc declares strcoll pure. */
     int (*volatile compare)(const char*, const char*) = strcoll;
     errno = 0;
@@ -625,53 +625,161 @@ static bool ash_pathname_compare(const char* left, const char* right, int* order
     return true;
 }
 
-static void ash_pathname_swap(char** left, char** right) {
-    char* saved = *left;
-    *left = *right;
-    *right = saved;
+enum ash_sort_key { ASH_SORT_NAME, ASH_SORT_SIZE, ASH_SORT_BLOCKS, ASH_SORT_ATIME, ASH_SORT_MTIME, ASH_SORT_CTIME };
+
+struct ash_sort_value {
+    intmax_t whole;
+    long fraction;
+};
+
+struct ash_pathname_order {
+    char** paths;
+    struct ash_sort_value* values;
+    bool reverse;
+};
+
+static enum ash_sort_key ash_pathname_sort_key(const char* setting, bool* reverse) {
+    *reverse = false;
+    if (setting == NULL)
+        return ASH_SORT_NAME;
+    setting += strspn(setting, " \t");
+    bool descending = *setting == '-';
+    if (descending || *setting == '+')
+        setting++;
+    static const struct {
+        const char* name;
+        enum ash_sort_key key;
+    } keys[] = {
+        {"", ASH_SORT_NAME}, {"name", ASH_SORT_NAME}, {"size", ASH_SORT_SIZE}, {"blocks", ASH_SORT_BLOCKS}, {"atime", ASH_SORT_ATIME}, {"mtime", ASH_SORT_MTIME}, {"ctime", ASH_SORT_CTIME},
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        if (strcmp(setting, keys[i].name) == 0) {
+            *reverse = descending;
+            return keys[i].key;
+        }
+    }
+    return ASH_SORT_NAME;
 }
 
-static bool ash_pathname_sift(char** paths, size_t count, size_t root) {
+static bool ash_pathname_sort_value(const char* path, enum ash_sort_key key, struct ash_sort_value* value) {
+    struct stat st;
+    int result;
+    do {
+        result = stat(path, &st);
+    } while (result != 0 && errno == EINTR);
+    if (result != 0) {
+        /* A directory entry can still match when its target is unavailable. */
+        *value = (struct ash_sort_value){-1, -1};
+        return !ash_pathname_resource_error(errno);
+    }
+    switch (key) {
+        case ASH_SORT_SIZE:
+            *value = (struct ash_sort_value){st.st_size, 0};
+            break;
+        case ASH_SORT_BLOCKS:
+            *value = (struct ash_sort_value){st.st_blocks, 0};
+            break;
+        case ASH_SORT_ATIME:
+            *value = (struct ash_sort_value){st.st_atim.tv_sec, st.st_atim.tv_nsec};
+            break;
+        case ASH_SORT_MTIME:
+            *value = (struct ash_sort_value){st.st_mtim.tv_sec, st.st_mtim.tv_nsec};
+            break;
+        case ASH_SORT_CTIME:
+            *value = (struct ash_sort_value){st.st_ctim.tv_sec, st.st_ctim.tv_nsec};
+            break;
+        case ASH_SORT_NAME:
+            errno = EINVAL;
+            return false;
+    }
+    return true;
+}
+
+static bool ash_pathname_compare(const struct ash_pathname_order* order, size_t i, size_t j, int* cmp) {
+    size_t a = order->reverse ? j : i, b = order->reverse ? i : j;
+    if (order->values != NULL) {
+        struct ash_sort_value left = order->values[a], right = order->values[b];
+        if (left.whole != right.whole || left.fraction != right.fraction) {
+            *cmp = (left.whole != right.whole ? left.whole < right.whole : left.fraction < right.fraction) ? -1 : 1;
+            return true;
+        }
+    }
+    return ash_pathname_compare_names(order->paths[a], order->paths[b], cmp);
+}
+
+static void ash_pathname_swap(struct ash_pathname_order* order, size_t i, size_t j) {
+    char* path = order->paths[i];
+    order->paths[i] = order->paths[j];
+    order->paths[j] = path;
+    if (order->values != NULL) {
+        struct ash_sort_value value = order->values[i];
+        order->values[i] = order->values[j];
+        order->values[j] = value;
+    }
+}
+
+static bool ash_pathname_sift(struct ash_pathname_order* order, size_t count, size_t root) {
     while (root < count / 2u) {
         size_t child = root * 2u + 1u;
-        int order;
+        int cmp;
         if (child + 1u < count) {
-            if (!ash_pathname_compare(paths[child], paths[child + 1u], &order)) {
+            if (!ash_pathname_compare(order, child, child + 1u, &cmp)) {
                 return false;
             }
-            if (order < 0) {
+            if (cmp < 0) {
                 child++;
             }
         }
-        if (!ash_pathname_compare(paths[root], paths[child], &order)) {
+        if (!ash_pathname_compare(order, root, child, &cmp)) {
             return false;
         }
-        if (order >= 0) {
+        if (cmp >= 0) {
             break;
         }
         /* Keep every owned path in the array across comparison failures. */
-        ash_pathname_swap(&paths[root], &paths[child]);
+        ash_pathname_swap(order, root, child);
         root = child;
     }
     return true;
 }
 
-static bool ash_pathname_sort(struct ash_pathname_matches* matches) {
-    for (size_t root = matches->count / 2u; root != 0u;) {
-        if (!ash_pathname_sift(matches->values, matches->count, --root)) {
+static bool ash_pathname_heap_sort(struct ash_pathname_order* order, size_t length) {
+    for (size_t root = length / 2u; root != 0u;) {
+        if (!ash_pathname_sift(order, length, --root)) {
             return false;
         }
     }
-    for (size_t count = matches->count; count > 1u;) {
-        ash_pathname_swap(&matches->values[0], &matches->values[--count]);
-        if (!ash_pathname_sift(matches->values, count, 0u)) {
+    for (size_t count = length; count > 1u;) {
+        ash_pathname_swap(order, 0u, --count);
+        if (!ash_pathname_sift(order, count, 0u)) {
             return false;
         }
     }
     return true;
 }
 
-enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint32_t flags, struct ash_pathname_matches* output) {
+static bool ash_pathname_sort(struct ash_pathname_matches* matches, const char* setting) {
+    if (matches->count < 2u)
+        return true;
+    struct ash_pathname_order order = {.paths = matches->values};
+    enum ash_sort_key key = ash_pathname_sort_key(setting, &order.reverse);
+    if (key != ASH_SORT_NAME) {
+        order.values = calloc(matches->count, sizeof(*order.values));
+        if (order.values == NULL)
+            return false;
+        for (size_t i = 0; i < matches->count; i++) {
+            if (!ash_pathname_sort_value(matches->values[i], key, &order.values[i])) {
+                free(order.values);
+                return false;
+            }
+        }
+    }
+    bool ok = ash_pathname_heap_sort(&order, matches->count);
+    free(order.values);
+    return ok;
+}
+
+enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint32_t flags, const char* sort, struct ash_pathname_matches* output) {
     if (output == NULL) {
         errno = EINVAL;
         return ASH_PATHNAME_EXPANSION_ERROR;
@@ -702,7 +810,7 @@ enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint
     if (output->count == 0u) {
         return ASH_PATHNAME_EXPANSION_NO_MATCH;
     }
-    if (!ash_pathname_sort(output)) {
+    if (!ash_pathname_sort(output, sort)) {
         int error = errno;
         ash_pathname_matches_destroy(output);
         errno = error;

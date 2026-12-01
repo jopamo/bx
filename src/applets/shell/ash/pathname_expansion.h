@@ -29,13 +29,14 @@ enum ash_pathname_expansion_result {
 
 /*
  * Patterns use the shell pattern compiler's backslash-quoted representation.
- * On MATCH, output owns a locale-sorted path vector. NO_MATCH leaves output
+ * On MATCH, output owns the sorted path vector. NO_MATCH leaves output
  * empty so the expansion policy adapter can preserve or remove the original field.
  */
 bool ash_pathname_pattern_may_expand(const char* pattern);
 /* With CHECK_LITERAL_CANDIDATES the caller has already classified the field,
- * before dropping shell quotes on pathname separators. */
-enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint32_t flags, struct ash_pathname_matches* output);
+ * before dropping shell quotes on pathname separators. A NULL sort setting
+ * selects locale name order without fetching metadata. */
+enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint32_t flags, const char* sort, struct ash_pathname_matches* output);
 void ash_pathname_matches_destroy(struct ash_pathname_matches* matches);
 
 #endif /* BX_APPLETS_SHELL_ASH_PATHNAME_EXPANSION_H */

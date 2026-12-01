@@ -2269,14 +2269,8 @@ static bool ash_expansion_pathname_failure(
     return ash_expansion_infrastructure_failure(shell);
 }
 
-static bool ash_reverse_pathname_names(const struct ash_shell* shell) {
-    if (!ash_shell_policy_is_bash(&shell->policy))
-        return false;
-    const char* sort = ash_var_get(shell, "GLOBSORT");
-    if (sort == NULL)
-        return false;
-    sort += strspn(sort, " \t");
-    return sort[0] == '-' && (sort[1] == '\0' || strcmp(sort + 1, "name") == 0);
+static const char* ash_pathname_sort_setting(const struct ash_shell* shell) {
+    return ash_shell_policy_is_bash(&shell->policy) ? ash_var_get(shell, "GLOBSORT") : NULL;
 }
 
 static bool ash_expand_pathnames(
@@ -2290,7 +2284,7 @@ static bool ash_expand_pathnames(
     }
 
     bool nullglob = ash_shopt_enabled(&shell->shopt, ASH_SHOPT_NULLGLOB);
-    bool reverse = ash_reverse_pathname_names(shell);
+    const char* sort = ash_pathname_sort_setting(shell);
     struct ash_expanded_fields expanded;
     ash_expanded_fields_init(&expanded);
     for (size_t i = 0u; i < fields->count; i++) {
@@ -2308,7 +2302,7 @@ static bool ash_expand_pathnames(
         }
 
         struct ash_pathname_matches matches;
-        enum ash_pathname_expansion_result result = ash_pathname_expand(patterns->values[i], ash_expansion_pattern_flags(shell, ASH_PATTERN_PATHNAME), &matches);
+        enum ash_pathname_expansion_result result = ash_pathname_expand(patterns->values[i], ash_expansion_pattern_flags(shell, ASH_PATTERN_PATHNAME), sort, &matches);
         if (result == ASH_PATHNAME_EXPANSION_ERROR) {
             int error = errno;
             ash_expanded_fields_destroy(&expanded);
@@ -2327,7 +2321,7 @@ static bool ash_expand_pathnames(
         }
 
         for (size_t j = 0u; j < matches.count; j++) {
-            if (!ash_expanded_fields_push(shell, &expanded, matches.values[reverse ? matches.count - 1u - j : j])) {
+            if (!ash_expanded_fields_push(shell, &expanded, matches.values[j])) {
                 ash_pathname_matches_destroy(&matches);
                 ash_expanded_fields_destroy(&expanded);
                 return false;
@@ -2393,7 +2387,7 @@ enum ash_redirection_expansion_result ash_expand_redirection(
     }
 
     struct ash_pathname_matches matches;
-    enum ash_pathname_expansion_result result = ash_pathname_expand(pattern, ash_expansion_pattern_flags(shell, ASH_PATTERN_PATHNAME), &matches);
+    enum ash_pathname_expansion_result result = ash_pathname_expand(pattern, ash_expansion_pattern_flags(shell, ASH_PATTERN_PATHNAME), ash_pathname_sort_setting(shell), &matches);
     free(pattern);
     if (result == ASH_PATHNAME_EXPANSION_ERROR) {
         int error = errno;
