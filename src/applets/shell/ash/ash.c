@@ -1440,12 +1440,15 @@ static int ash_builtin_command(struct ash_shell* shell, const struct ash_command
     return status;
 }
 
-static bool ash_getopts_reports_errors(const struct ash_shell* shell) {
-    if (!ash_shell_policy_is_bash(&shell->policy))
-        return true;
+static void ash_getopts_scan_error(const struct ash_shell* shell, const char* message, char option) {
+    if (!ash_shell_policy_is_bash(&shell->policy)) {
+        ash_diag(shell, "getopts: %s -- %c", message, option);
+        return;
+    }
     const char* opterr = ash_var_get(shell, "OPTERR");
     /* Bash defaults an empty/unset value to on; otherwise it reads a decimal prefix. */
-    return opterr == NULL || *opterr == '\0' || strtol(opterr, NULL, 10) != 0;
+    if (opterr == NULL || *opterr == '\0' || strtol(opterr, NULL, 10) != 0)
+        fprintf(stderr, "%s: %s -- %c\n", ash_scope_positionals(shell)->argv0, message, option);
 }
 
 static int ash_getopts_usage(const struct ash_shell* shell) {
@@ -1521,8 +1524,8 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
                 bad[0] = option;
                 value = bad;
             }
-            else if (ash_getopts_reports_errors(shell))
-                ash_diag(shell, "getopts: illegal option -- %c", option);
+            else
+                ash_getopts_scan_error(shell, "illegal option", option);
         }
         else if (found[1] == ':') {
             if (arg[offset] != '\0') {
@@ -1542,8 +1545,8 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
                 bad[0] = option;
                 value = bad;
             }
-            else if (ash_getopts_reports_errors(shell))
-                ash_diag(shell, "getopts: option requires an argument -- %c", option);
+            else
+                ash_getopts_scan_error(shell, "option requires an argument", option);
         }
         else {
             result[0] = option;
