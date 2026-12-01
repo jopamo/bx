@@ -3008,13 +3008,15 @@ static int ash_execute_ast_case_body(
         if (clause->body->value.list.count != 0u) {
             status = ash_execute_ast(shell, clause->body);
         }
-        if (shell->should_exit || ash_control_pending(shell)) {
+        else if (ash_shell_policy_is_bash(&shell->policy)) {
+            /* An empty matched clause contributes zero to the case result,
+             * without executing a command or changing $? for the next body. */
+            status = 0;
+        }
+        if (clause->terminator == ASH_CASE_TERMINATE || shell->should_exit || ash_execution_suppressed(shell) || ash_control_pending(shell)) {
             break;
         }
         falling_through = clause->terminator == ASH_CASE_FALL_THROUGH;
-        if (!falling_through) {
-            break;
-        }
     }
     free(subject);
     return status;

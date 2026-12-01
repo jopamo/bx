@@ -66,8 +66,24 @@ static bool ash_parser_token_is_reserved(
     return ash_parser_reserved_word(token) != ASH_RESERVED_NONE;
 }
 
-static bool ash_parser_token_is_case_terminator(const struct ash_token* token) {
-    return token->kind == ASH_TOKEN_DSEMI || token->kind == ASH_TOKEN_SEMI_AND;
+static bool ash_parser_case_terminator(const struct ash_token* token, enum ash_case_terminator* result) {
+    enum ash_case_terminator terminator;
+    switch (token->kind) {
+        case ASH_TOKEN_DSEMI:
+            terminator = ASH_CASE_TERMINATE;
+            break;
+        case ASH_TOKEN_SEMI_AND:
+            terminator = ASH_CASE_FALL_THROUGH;
+            break;
+        case ASH_TOKEN_DSEMI_AND:
+            terminator = ASH_CASE_TEST_NEXT;
+            break;
+        default:
+            return false;
+    }
+    if (result != NULL)
+        *result = terminator;
+    return true;
 }
 
 static bool ash_parser_at_stop(
@@ -94,7 +110,7 @@ static bool ash_parser_at_stop(
             }
         }
     }
-    return (stop->token != ASH_TOKEN_EOF && token->kind == stop->token) || (stop->case_clause && ash_parser_token_is_case_terminator(token));
+    return (stop->token != ASH_TOKEN_EOF && token->kind == stop->token) || (stop->case_clause && ash_parser_case_terminator(token, NULL));
 }
 
 static bool ash_parser_at_end(struct ash_parser* parser) {
@@ -917,7 +933,7 @@ static struct ash_ast* ash_parse_case_after_keyword(
             ash_ast_destroy(node);
             return NULL;
         }
-        bool empty = ash_parser_token_is_case_terminator(token) || ash_parser_reserved_word(token) == ASH_RESERVED_ESAC;
+        bool empty = ash_parser_case_terminator(token, NULL) || ash_parser_reserved_word(token) == ASH_RESERVED_ESAC;
         clause.body = empty ? ash_parser_empty_list(parser, body_location)
                             : ash_parse_list(parser, &(struct ash_parse_stop){
                                                          .words = {ASH_RESERVED_ESAC},
@@ -935,8 +951,7 @@ static struct ash_ast* ash_parse_case_after_keyword(
             ash_ast_destroy(node);
             return NULL;
         }
-        if (ash_parser_token_is_case_terminator(token)) {
-            clause.terminator = token->kind == ASH_TOKEN_SEMI_AND ? ASH_CASE_FALL_THROUGH : ASH_CASE_TERMINATE;
+        if (ash_parser_case_terminator(token, &clause.terminator)) {
             struct ash_token terminator;
             (void)ash_parser_take(parser, &terminator);
             ash_token_destroy(&terminator);
