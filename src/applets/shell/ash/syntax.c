@@ -51,17 +51,12 @@ bool ash_source_location_is_none(const struct ash_source_location* location) {
         location->offset == 0u;
 }
 
-static int ash_syntax_grow_array(
-    void** items,
-    size_t* capacity,
-    size_t needed,
-    size_t item_size
-) {
-    if (*capacity >= needed) {
+static int ash_word_reserve_parts(struct ash_word* word, size_t needed) {
+    if (word->capacity >= needed) {
         return 0;
     }
 
-    size_t grown = (*capacity == 0u) ? 4u : *capacity;
+    size_t grown = word->capacity == 0u ? needed : word->capacity;
     while (grown < needed) {
         if (grown > SIZE_MAX / 2u) {
             grown = needed;
@@ -69,17 +64,17 @@ static int ash_syntax_grow_array(
         }
         grown *= 2u;
     }
-    if (item_size != 0u && grown > SIZE_MAX / item_size) {
+    if (grown > SIZE_MAX / sizeof(*word->parts)) {
         errno = ENOMEM;
         return -1;
     }
 
-    void* replacement = realloc(*items, grown * item_size);
+    struct ash_word_part* replacement = realloc(word->parts, grown * sizeof(*word->parts));
     if (replacement == NULL) {
         return -1;
     }
-    *items = replacement;
-    *capacity = grown;
+    word->parts = replacement;
+    word->capacity = grown;
     return 0;
 }
 
@@ -103,6 +98,10 @@ void ash_word_destroy(struct ash_word* word) {
 
 int ash_word_clone(struct ash_word* destination, const struct ash_word* source) {
     ash_word_init(destination, source->location);
+    if (ash_word_reserve_parts(destination, source->count) != 0) {
+        ash_word_destroy(destination);
+        return -1;
+    }
     for (size_t i = 0u; i < source->count; i++) {
         const struct ash_word_part* part = &source->parts[i];
         if (ash_word_add_part(
@@ -229,12 +228,7 @@ int ash_word_add_part(
         return -1;
     }
 
-    if (ash_syntax_grow_array(
-            (void**)&word->parts,
-            &word->capacity,
-            word->count + 1u,
-            sizeof(*word->parts)
-        ) != 0) {
+    if (ash_word_reserve_parts(word, word->count + 1u) != 0) {
         return -1;
     }
     struct ash_word_part* part = &word->parts[word->count];
