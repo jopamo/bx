@@ -2269,6 +2269,16 @@ static bool ash_expansion_pathname_failure(
     return ash_expansion_infrastructure_failure(shell);
 }
 
+static bool ash_reverse_pathname_names(const struct ash_shell* shell) {
+    if (!ash_shell_policy_is_bash(&shell->policy))
+        return false;
+    const char* sort = ash_var_get(shell, "GLOBSORT");
+    if (sort == NULL)
+        return false;
+    sort += strspn(sort, " \t");
+    return sort[0] == '-' && (sort[1] == '\0' || strcmp(sort + 1, "name") == 0);
+}
+
 static bool ash_expand_pathnames(
     struct ash_shell* shell,
     struct ash_expanded_fields* fields,
@@ -2280,6 +2290,7 @@ static bool ash_expand_pathnames(
     }
 
     bool nullglob = ash_shopt_enabled(&shell->shopt, ASH_SHOPT_NULLGLOB);
+    bool reverse = ash_reverse_pathname_names(shell);
     struct ash_expanded_fields expanded;
     ash_expanded_fields_init(&expanded);
     for (size_t i = 0u; i < fields->count; i++) {
@@ -2316,11 +2327,7 @@ static bool ash_expand_pathnames(
         }
 
         for (size_t j = 0u; j < matches.count; j++) {
-            if (!ash_expanded_fields_push(
-                    shell,
-                    &expanded,
-                    matches.values[j]
-                )) {
+            if (!ash_expanded_fields_push(shell, &expanded, matches.values[reverse ? matches.count - 1u - j : j])) {
                 ash_pathname_matches_destroy(&matches);
                 ash_expanded_fields_destroy(&expanded);
                 return false;
