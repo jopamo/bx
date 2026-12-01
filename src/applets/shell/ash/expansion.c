@@ -2315,6 +2315,11 @@ static bool ash_expand_pathnames(
             );
         }
         if (result == ASH_PATHNAME_EXPANSION_NO_MATCH) {
+            if (ash_shopt_enabled(&shell->shopt, ASH_SHOPT_FAILGLOB)) {
+                ash_diag_expansion(shell, "no match: %s", fields->values[i]);
+                ash_expanded_fields_destroy(&expanded);
+                return ash_expansion_fail(shell, false);
+            }
             if (!nullglob && !ash_expanded_fields_push(shell, &expanded, fields->values[i])) {
                 ash_expanded_fields_destroy(&expanded);
                 return false;
