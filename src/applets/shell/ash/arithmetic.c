@@ -42,6 +42,7 @@ enum ash_arithmetic_operator {
     ARITH_MUL,
     ARITH_DIV,
     ARITH_MOD,
+    ARITH_POWER,
     ARITH_POS,
     ARITH_NEG,
     ARITH_NOT,
@@ -153,11 +154,13 @@ static unsigned int ash_arithmetic_precedence(enum ash_arithmetic_operator opera
         case ARITH_DIV:
         case ARITH_MOD:
             return 12u;
+        case ARITH_POWER:
+            return 13u;
         case ARITH_POS:
         case ARITH_NEG:
         case ARITH_NOT:
         case ARITH_INVERT:
-            return 13u;
+            return 14u;
     }
     return 0u;
 }
@@ -264,6 +267,18 @@ static const char* ash_arithmetic_reduce(struct ash_shell* shell,
             case ARITH_MUL:
                 if (__builtin_mul_overflow(left, right, &value))
                     return "integer overflow";
+                break;
+            case ARITH_POWER:
+                if (right < 0)
+                    return "exponent less than 0";
+                value = 1;
+                while (right != 0) {
+                    if ((right & 1) != 0 && __builtin_mul_overflow(value, left, &value))
+                        return "integer overflow";
+                    right >>= 1;
+                    if (right != 0 && __builtin_mul_overflow(left, left, &left))
+                        return "integer overflow";
+                }
                 break;
             case ARITH_DIV:
             case ARITH_MOD:
@@ -430,7 +445,7 @@ static const char* ash_arithmetic_constant(const struct ash_shell_policy* policy
     return NULL;
 }
 
-static bool ash_arithmetic_binary(const char* expression, size_t length, size_t* position, enum ash_arithmetic_operator* operator) {
+static bool ash_arithmetic_binary(const char* expression, size_t length, size_t* position, bool bash, enum ash_arithmetic_operator* operator) {
     static const struct {
         const char* spelling;
         enum ash_arithmetic_operator operator;
@@ -441,6 +456,11 @@ static bool ash_arithmetic_binary(const char* expression, size_t length, size_t*
         {"|", ARITH_OR},           {"^", ARITH_XOR},          {"&", ARITH_AND},         {"<", ARITH_LT},          {">", ARITH_GT},          {"+", ARITH_ADD},
         {"-", ARITH_SUB},          {"*", ARITH_MUL},          {"/", ARITH_DIV},         {"%", ARITH_MOD},         {"=", ARITH_ASSIGN},
     };
+    if (bash && length - *position >= 2u && memcmp(expression + *position, "**", 2u) == 0) {
+        *operator = ARITH_POWER;
+        *position += 2u;
+        return true;
+    }
     for (size_t i = 0u; i < sizeof(spellings) / sizeof(spellings[0]); i++) {
         size_t width = strlen(spellings[i].spelling);
         if (width <= length - *position && memcmp(expression + *position, spellings[i].spelling, width) == 0) {
@@ -655,13 +675,14 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
             continue;
         }
         enum ash_arithmetic_operator operator;
-        if (!ash_arithmetic_binary(expression, length, &position, &operator)) {
+        if (!ash_arithmetic_binary(expression, length, &position, bash, &operator)) {
             error = "unsupported operator";
             break;
         }
+        bool right_associative = ash_arithmetic_assignment(operator) || operator == ARITH_POWER;
         while (operators.count != 0u && operators.entries[operators.count - 1u].operator != ARITH_QUESTION &&
                (ash_arithmetic_precedence(operators.entries[operators.count - 1u].operator) > ash_arithmetic_precedence(operator) ||
-                (!ash_arithmetic_assignment(operator) && ash_arithmetic_precedence(operators.entries[operators.count - 1u].operator) == ash_arithmetic_precedence(operator))) &&
+                (!right_associative && ash_arithmetic_precedence(operators.entries[operators.count - 1u].operator) == ash_arithmetic_precedence(operator))) &&
                error == NULL) {
             error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, diagnostic);
         }
