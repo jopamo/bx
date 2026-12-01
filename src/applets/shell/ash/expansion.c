@@ -787,8 +787,29 @@ static bool ash_operand_at_protects_members(const char* ifs) {
 
 enum ash_list_context { ASH_LIST_ARGUMENT, ASH_LIST_UNSPLIT, ASH_LIST_ASSIGNMENT };
 
+/* When IFS is empty, a scalar $* concatenates its members. Unquoted
+ * arguments and alternative words retain the boundaries between them. */
+enum ash_star_mode { ASH_STAR_JOIN, ASH_STAR_MEMBERS, ASH_STAR_DECLARATION };
+
+static bool ash_star_is_null(const struct ash_positional_frame* args, const char* ifs, bool quoted, enum ash_list_context context, enum ash_star_mode mode) {
+    bool empty_ifs = ifs != NULL && *ifs == '\0';
+    if (args->count == 1u) {
+        /* Unquoted assignment values protect an empty member when there is
+         * a join character. Declarations do this only for an explicit IFS. */
+        return args->values[0][0] == '\0' && (quoted || context != ASH_LIST_ASSIGNMENT || empty_ifs || (mode == ASH_STAR_DECLARATION && ifs == NULL));
+    }
+    if (!empty_ifs || (!quoted && mode != ASH_STAR_JOIN))
+        return false;
+    for (size_t i = 0u; i < args->count; i++) {
+        if (args->values[i][0] != '\0')
+            return false;
+    }
+    return true;
+}
+
 static bool ash_select_parameter_operand(struct ash_shell* shell,
                                          enum ash_list_context list_context,
+                                         enum ash_star_mode star_mode,
                                          const struct ash_word_part** effective,
                                          struct ash_word_part* view,
                                          struct ash_parameter_selection* selection) {
@@ -827,7 +848,7 @@ static bool ash_select_parameter_operand(struct ash_shell* shell,
     }
     char parameter = part->text[reference.start];
     bool list = reference.special && (parameter == '@' || parameter == '*');
-    bool list_operator = (operator == '+' || operator == '-') && (!colon || parameter == '@');
+    bool list_operator = operator == '+' || operator == '-';
     if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (!ash_shell_policy_is_bash(&shell->policy) || !list_operator))) {
         return ash_expansion_bad_substitution(shell, part->text);
     }
@@ -837,9 +858,12 @@ static bool ash_select_parameter_operand(struct ash_shell* shell,
         const struct ash_positional_frame* args = ash_scope_positionals(shell);
         empty_list = args == NULL || args->count == 0u;
         missing = empty_list;
+        if (!missing && colon && parameter == '*') {
+            missing = ash_star_is_null(args, ash_var_get(shell, "IFS"), ash_word_part_is_quoted(part), list_context, star_mode);
+        }
         /* An unquoted assignment protects even an empty member. Unsplittable
          * words also protect it when the IFS join character is not space. */
-        if (!missing && colon && args->count == 1u && args->values[0][0] == '\0') {
+        else if (!missing && colon && args->count == 1u && args->values[0][0] == '\0') {
             missing = ash_word_part_is_quoted(part) || list_context == ASH_LIST_ARGUMENT || (list_context == ASH_LIST_UNSPLIT && !ash_operand_at_protects_members(ash_var_get(shell, "IFS")));
         }
     }
@@ -1297,6 +1321,14 @@ static bool ash_operand_frames_complete(struct ash_shell* shell, struct ash_oper
     return true;
 }
 
+static enum ash_star_mode ash_operand_star_mode(const struct ash_operand_frame* frame, bool declaration) {
+    if (frame->operand)
+        return frame->action == ASH_OPERAND_SUBSTITUTE || frame->action == ASH_OPERAND_ERROR ? ASH_STAR_MEMBERS : ASH_STAR_JOIN;
+    if (declaration)
+        return ASH_STAR_DECLARATION;
+    return frame->list_context == ASH_LIST_ARGUMENT ? ASH_STAR_MEMBERS : ASH_STAR_JOIN;
+}
+
 static const struct ash_word* ash_operand_frame_word(const struct ash_operand_frame* frame) {
     return frame->borrowed != NULL ? frame->borrowed : &frame->owned;
 }
@@ -1684,7 +1716,8 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             continue;
         }
         struct ash_parameter_selection selection;
-        if (!ash_select_parameter_operand(shell, frame->list_context, &part, &suffix, &selection)) {
+        enum ash_star_mode star_mode = ash_operand_star_mode(frame, declaration);
+        if (!ash_select_parameter_operand(shell, frame->list_context, star_mode, &part, &suffix, &selection)) {
             goto fail;
         }
         if (selection.kind == ASH_PARAMETER_NO_FIELDS)
@@ -1704,7 +1737,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         }
         struct bx_text_buffer component;
         bx_text_buffer_init(&component);
-        bool preserve_star_members = assignment_scalar && (frame->operand ? frame->action == ASH_OPERAND_SUBSTITUTE : declaration);
+        bool preserve_star_members = assignment_scalar && star_mode != ASH_STAR_JOIN;
         if (!ash_operand_expand_part(shell, &frames, part, literal_part, preserve_star_members, &component, substitution_status)) {
             bx_text_buffer_destroy(&component);
             goto fail;
@@ -2596,7 +2629,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             continue;
         }
         struct ash_parameter_selection selection;
-        if (!ash_select_parameter_operand(shell, frame->list_context, &part, &suffix, &selection)) {
+        if (!ash_select_parameter_operand(shell, frame->list_context, ash_operand_star_mode(frame, false), &part, &suffix, &selection)) {
             goto fail;
         }
         if (selection.kind == ASH_PARAMETER_NO_FIELDS) {
