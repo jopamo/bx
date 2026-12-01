@@ -115,11 +115,8 @@ bool ash_pattern_options_valid(const struct ash_pattern_options* options) {
         options->purpose == ASH_PATTERN_PARAMETER_REMOVE ||
         options->purpose == ASH_PATTERN_PARAMETER_SUBSTITUTE ||
         options->purpose == ASH_PATTERN_CONDITIONAL;
-    if ((pathname_purpose && options->domain != ASH_PATTERN_PATHNAME) ||
-        (string_purpose && options->domain != ASH_PATTERN_STRING) ||
-        ((options->flags &
-            (ASH_PATTERN_GLOBSTAR | ASH_PATTERN_MATCH_DOTFILES)) != 0u &&
-         options->domain != ASH_PATTERN_PATHNAME)) {
+    if ((pathname_purpose && options->domain != ASH_PATTERN_PATHNAME) || (string_purpose && options->domain != ASH_PATTERN_STRING) ||
+        ((options->flags & (ASH_PATTERN_GLOBSTAR | ASH_PATTERN_MATCH_DOTFILES | ASH_PATTERN_EXPLICIT_DOT_DIRS)) != 0u && options->domain != ASH_PATTERN_PATHNAME)) {
         return false;
     }
     return true;

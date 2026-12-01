@@ -451,6 +451,10 @@ static int ash_pathname_expand_active_component(
         return ash_pathname_resource_error(errno) ? -1 : 0;
     }
 
+    /* Even with dotglob, '.' and '..' require a literal leading dot. */
+    const struct ash_pattern_sequence* sequence = &component->pattern.root;
+    bool allow_dot_dirs = (component->pattern.options.flags & ASH_PATTERN_EXPLICIT_DOT_DIRS) != 0u && sequence->count != 0u && sequence->terms[0].kind == ASH_PATTERN_LITERAL &&
+                          sequence->terms[0].value.span.text[0] == '.';
     size_t first_match = next->count;
     bool discard_matches = false;
     int result = 0;
@@ -471,8 +475,7 @@ static int ash_pathname_expand_active_component(
             }
             break;
         }
-        if (strcmp(entry->d_name, ".") == 0 ||
-            strcmp(entry->d_name, "..") == 0) {
+        if (!allow_dot_dirs && (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)) {
             continue;
         }
         enum ash_pattern_match_result matched = ash_pattern_match(

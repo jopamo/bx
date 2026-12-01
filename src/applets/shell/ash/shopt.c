@@ -16,6 +16,7 @@ static const struct ash_shopt_descriptor ash_shopt_options[] = {
     {"dotglob", ASH_SHOPT_DOTGLOB, ASH_SHOPT_PERSONALITY_BASH},
     {"expand_aliases", ASH_SHOPT_EXPAND_ALIASES, ASH_SHOPT_PERSONALITY_BASH},
     {"extglob", ASH_SHOPT_EXTGLOB, ASH_SHOPT_PERSONALITY_BASH},
+    {"globskipdots", ASH_SHOPT_GLOBSKIPDOTS, ASH_SHOPT_PERSONALITY_BASH},
     {"inherit_errexit", ASH_SHOPT_INHERIT_ERREXIT, ASH_SHOPT_PERSONALITY_BASH},
 };
 

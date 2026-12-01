@@ -295,6 +295,8 @@ bool ash_invocation_parse(
         .input = ASH_STARTUP_STANDARD_INPUT,
         .login_shell = invoked[0] == '-',
     };
+    if (ash_invocation_personality(&candidate) == ASH_SHELL_PERSONALITY_BASH)
+        candidate.shopt.enabled = ASH_SHOPT_GLOBSKIPDOTS;
     struct ash_invocation_error parse_error = {0};
     bool command_mode = false;
     bool long_options_allowed = true;
