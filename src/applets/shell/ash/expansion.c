@@ -47,7 +47,8 @@ static bool ash_expansion_infrastructure_failure(struct ash_shell* shell) {
 
 static bool ash_expansion_oom(struct ash_shell* shell) {
     ash_diag_oom(shell);
-    return ash_expansion_infrastructure_failure(shell);
+    (void)ash_expansion_infrastructure_failure(shell);
+    return false;
 }
 
 static bool ash_expansion_bad_substitution(struct ash_shell* shell, const char* input) {
