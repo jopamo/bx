@@ -142,7 +142,11 @@ ash_input_execute_buffer(struct ash_shell* shell, struct ash_input_parser* state
             return (struct ash_input_unit_result){.state = ASH_INPUT_UNIT_NEEDS_MORE, .status = status};
         }
         if (result != ASH_PARSER_COMPLETE) {
-            ash_diag_parse(shell, parser->error_location, "%s", ash_input_parser_diagnostic(parser->error));
+            if (ash_shell_policy_is_bash(&shell->policy) && parser->has_lookahead && parser->lookahead.kind > ASH_TOKEN_NEWLINE && parser->error != NULL &&
+                strcmp(parser->error, "command separator expected") == 0)
+                ash_diag_parse(shell, parser->error_location, "syntax error near unexpected token `%s'", ash_token_kind_name(parser->lookahead.kind));
+            else
+                ash_diag_parse(shell, parser->error_location, "%s", ash_input_parser_diagnostic(parser->error));
             ash_shell_context_end_parse(shell);
             ash_ast_destroy(command);
             return ash_input_parse_error(shell);

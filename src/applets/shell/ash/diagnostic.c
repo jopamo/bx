@@ -1,4 +1,5 @@
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #include "applets/shell/ash/diagnostic.h"
@@ -110,9 +111,19 @@ static void ash_diag_prefix(
             break;
         case ASH_INPUT_EVAL:
             qualifier = "eval";
-            source_location = ash_diag_runtime_location(
-                location.identity->caller
-            );
+            if (ash_shell_policy_is_bash(&shell->policy)) {
+                /* Eval text has its own one-based lines. Project them through
+                 * enclosing eval calls without changing parser coordinates. */
+                while (source_location.identity->kind == ASH_INPUT_EVAL && ash_diag_location_active(&source_location.identity->caller)) {
+                    source_location = source_location.identity->caller;
+                    size_t delta = source_location.line - 1u;
+                    location.line = delta > SIZE_MAX - location.line ? SIZE_MAX : location.line + delta;
+                }
+                source_location = ash_diag_runtime_location(source_location);
+            }
+            else {
+                source_location = ash_diag_runtime_location(location.identity->caller);
+            }
             break;
         case ASH_INPUT_COMMAND_SUBSTITUTION:
             qualifier = "command substitution";
