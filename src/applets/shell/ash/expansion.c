@@ -856,7 +856,7 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
     if (list) {
         /* The set branch of ${@-word} or ${*-word} is the positional
          * expansion itself. Leave joining or field emission to its caller. */
-        *view = (struct ash_word_part){.kind = ASH_WORD_PARAMETER, .quote = part->quote, .location = part->location, .text = parameter == '@' ? "$@" : "$*", .length = 2u};
+        *view = (struct ash_word_part){.kind = ASH_WORD_PARAMETER, .quote = part->quote, .location = part->location, .text = parameter == '@' ? "${@}" : "${*}", .length = 4u};
         *effective = view;
         return true;
     }
@@ -2609,10 +2609,20 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
                 goto fail;
             }
             bool bash_list = ash_shell_policy_is_bash(&shell->policy);
+            const char* ifs = bash_list && !quoted ? ash_var_get(shell, "IFS") : NULL;
+            /* Direct unquoted lists are joined before splitting. In
+             * particular, a nonwhite IFS separator can create an empty field. */
+            if (!frame->operand && ifs != NULL && *ifs != '\0') {
+                /* Braced star splits as a scalar; unlike $* and $@ it does
+                 * not trim leading IFS whitespace plus a nonwhite separator. */
+                positional_word |= part->length == 2u || ash_parameter_is(part, '@');
+                if (!ash_append_positionals_joined(shell, ifs, &component) || !ash_expansion_components_push(shell, components, &component, true, false, false))
+                    goto fail;
+                continue;
+            }
             positional_word |= bash_list && ash_positional_reaches_word(frame, quoted, positionals != NULL && positionals->count != 0u);
             bool bash_operand_at = bash_list && frame->operand && ash_parameter_is(part, '@');
-            const char* ifs = bash_operand_at && !quoted ? ash_var_get(shell, "IFS") : NULL;
-            bool protect = quoted || ash_operand_at_protects_members(ifs);
+            bool protect = quoted || (bash_operand_at && ash_operand_at_protects_members(ifs));
             bool rejoin = !quoted && protect && strchr(ifs, ' ') == NULL;
             /* One quoted member is still evidence of $@ for the enclosing
              * operand, but has no boundary of its own to preserve there. */
