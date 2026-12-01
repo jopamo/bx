@@ -150,7 +150,7 @@ static struct ash_ast* ash_parse_list(
     struct ash_parser* parser,
     const struct ash_parse_stop* stop
 );
-static bool ash_condition_spelling(const struct ash_token* token, const char* spelling) {
+static bool ash_token_spelling(const struct ash_token* token, const char* spelling) {
     if (token == NULL || token->kind != ASH_TOKEN_WORD)
         return false;
     size_t length = strlen(spelling);
@@ -165,11 +165,17 @@ static bool ash_condition_spelling(const struct ash_token* token, const char* sp
     return length == 0;
 }
 
-bool ash_parser_conditional_start(const struct ash_parser* parser, const struct ash_token* token) {
-    return parser->conditional_commands && ash_condition_spelling(token, "[[");
+enum ash_command_keyword ash_parser_command_keyword(const struct ash_parser* parser, const struct ash_token* token) {
+    if (parser->bash_command_keywords) {
+        if (ash_token_spelling(token, "[["))
+            return ASH_COMMAND_KEYWORD_CONDITIONAL;
+        if (ash_token_spelling(token, "function"))
+            return ASH_COMMAND_KEYWORD_FUNCTION;
+    }
+    return ASH_COMMAND_KEYWORD_NONE;
 }
 
-static void ash_condition_consume(struct ash_parser* parser) {
+static void ash_parser_discard_token(struct ash_parser* parser) {
     struct ash_token token;
     (void)ash_parser_take(parser, &token);
     ash_token_destroy(&token);
@@ -179,7 +185,7 @@ static bool ash_condition_operand(struct ash_parser* parser, struct ash_token* o
     struct ash_token* token = ash_parser_peek(parser);
     if (token == NULL)
         return false;
-    if (token->kind != ASH_TOKEN_WORD || ash_condition_spelling(token, "]]")) {
+    if (token->kind != ASH_TOKEN_WORD || ash_token_spelling(token, "]]")) {
         ash_parser_fail(parser, token->kind == ASH_TOKEN_EOF ? ASH_PARSER_INCOMPLETE : ASH_PARSER_ERROR,
                         token->location, "conditional operand expected");
         return false;
@@ -237,13 +243,13 @@ static struct ash_condition* ash_parse_condition_atom(struct ash_conditional_par
         ash_parser_fail(parser, ASH_PARSER_ERROR, location, "conditional nesting limit reached");
         return NULL;
     }
-    if (ash_condition_spelling(token, "!")) {
-        ash_condition_consume(parser);
+    if (ash_token_spelling(token, "!")) {
+        ash_parser_discard_token(parser);
         return ash_condition_join(state, ASH_CONDITION_NOT, location,
                                   ash_parse_condition_atom(state, depth + 1u), NULL);
     }
     if (token->kind == ASH_TOKEN_LPAREN) {
-        ash_condition_consume(parser);
+        ash_parser_discard_token(parser);
         struct ash_condition* nested = ash_parse_condition_or(state, depth + 1u);
         if (nested == NULL)
             return NULL;
@@ -254,13 +260,13 @@ static struct ash_condition* ash_parse_condition_atom(struct ash_conditional_par
             ash_condition_destroy(nested);
             return NULL;
         }
-        ash_condition_consume(parser);
+        ash_parser_discard_token(parser);
         return ash_condition_join(state, ASH_CONDITION_GROUP, location, nested, NULL);
     }
 
-    bool empty = ash_condition_spelling(token, "-z");
-    if (empty || ash_condition_spelling(token, "-n")) {
-        ash_condition_consume(parser);
+    bool empty = ash_token_spelling(token, "-z");
+    if (empty || ash_token_spelling(token, "-n")) {
+        ash_parser_discard_token(parser);
         struct ash_token operand;
         if (!ash_condition_operand(parser, &operand))
             return NULL;
@@ -277,10 +283,10 @@ static struct ash_condition* ash_parse_condition_atom(struct ash_conditional_par
         return NULL;
     token = ash_parser_peek(parser);
     struct ash_condition* node = NULL;
-    bool unequal = ash_condition_spelling(token, "!=");
-    bool regex = ash_condition_spelling(token, "=~");
-    if (regex || unequal || ash_condition_spelling(token, "=") || ash_condition_spelling(token, "==")) {
-        ash_condition_consume(parser);
+    bool unequal = ash_token_spelling(token, "!=");
+    bool regex = ash_token_spelling(token, "=~");
+    if (regex || unequal || ash_token_spelling(token, "=") || ash_token_spelling(token, "==")) {
+        ash_parser_discard_token(parser);
         struct ash_token right;
         parser->regex_operand = regex;
         bool have_right = ash_condition_operand(parser, &right);
@@ -314,7 +320,7 @@ static struct ash_condition* ash_parse_condition_chain(struct ash_conditional_pa
         if (token == NULL || token->kind != (conjunction ? ASH_TOKEN_AND_IF : ASH_TOKEN_OR_IF))
             break;
         struct ash_source_location location = token->location;
-        ash_condition_consume(parser);
+        ash_parser_discard_token(parser);
         struct ash_condition* right = conjunction ? ash_parse_condition_atom(state, depth) :
             ash_parse_condition_chain(state, depth, true);
         left = ash_condition_join(state, conjunction ? ASH_CONDITION_AND : ASH_CONDITION_OR,
@@ -331,18 +337,18 @@ static bool ash_parser_take_trailing_redirections(struct ash_parser*, struct ash
 
 static struct ash_ast* ash_parse_conditional_command(struct ash_parser* parser,
                                                     struct ash_source_location location) {
-    ash_condition_consume(parser);
+    ash_parser_discard_token(parser);
     struct ash_condition* root = ash_parse_condition_or(&(struct ash_conditional_parse){.parser = parser}, 0);
     if (root == NULL)
         return NULL;
     struct ash_token* next = ash_parser_peek(parser);
-    if (!ash_condition_spelling(next, "]]")) {
+    if (!ash_token_spelling(next, "]]")) {
         ash_parser_fail(parser, ash_parser_at_end(parser) ? ASH_PARSER_INCOMPLETE : ASH_PARSER_ERROR,
                         next != NULL ? next->location : location, "unsupported conditional operator or missing ']]'");
         ash_condition_destroy(root);
         return NULL;
     }
-    ash_condition_consume(parser);
+    ash_parser_discard_token(parser);
     struct ash_ast* node = ash_ast_create(ASH_AST_CONDITIONAL_COMMAND, location);
     if (node == NULL) {
         ash_parser_fail(parser, ASH_PARSER_ERROR, location, "out of memory");
@@ -578,6 +584,8 @@ static char* ash_parser_word_name(struct ash_parser* parser, const struct ash_wo
     return name;
 }
 
+static struct ash_ast* ash_parse_function_tail(struct ash_parser* parser, const struct ash_parse_stop* stop, struct ash_source_location location, char* name, enum ash_function_syntax syntax);
+
 static struct ash_ast* ash_parse_simple(struct ash_parser* parser, const struct ash_parse_stop* stop, const struct ash_token* first) {
     struct ash_ast* node = ash_ast_create(ASH_AST_SIMPLE, first->location);
     if (node == NULL) {
@@ -663,82 +671,9 @@ static struct ash_ast* ash_parse_simple(struct ash_parser* parser, const struct 
                 continue;
             }
 
-            struct ash_token opening;
-            (void)ash_parser_take(parser, &opening);
-            ash_token_destroy(&opening);
-            token = ash_parser_peek(parser);
-            if (token == NULL || token->kind != ASH_TOKEN_RPAREN) {
-                ash_parser_fail(
-                    parser,
-                    ash_parser_required_token_result(parser, token),
-                    token != NULL ? token->location : node->location,
-                    "')' expected in function definition"
-                );
-                free(function_name);
-                ash_ast_destroy(node);
-                return NULL;
-            }
-            struct ash_token closing;
-            (void)ash_parser_take(parser, &closing);
-            ash_token_destroy(&closing);
-            ash_parser_skip_newlines(parser);
-
-            struct ash_ast* body = ash_parse_command(parser, stop);
-            if (body == NULL) {
-                free(function_name);
-                ash_ast_destroy(node);
-                return NULL;
-            }
-            if (body->kind == ASH_AST_SIMPLE ||
-                body->kind == ASH_AST_FUNCTION) {
-                ash_parser_fail(
-                    parser,
-                    ASH_PARSER_ERROR,
-                    body->location,
-                    "compound command expected after function name"
-                );
-                free(function_name);
-                ash_ast_destroy(body);
-                ash_ast_destroy(node);
-                return NULL;
-            }
-
-            struct ash_ast* function = ash_ast_create(
-                ASH_AST_FUNCTION,
-                node->location
-            );
-            if (function == NULL) {
-                ash_parser_fail(
-                    parser,
-                    ASH_PARSER_ERROR,
-                    node->location,
-                    "out of memory"
-                );
-                free(function_name);
-                ash_ast_destroy(body);
-                ash_ast_destroy(node);
-                return NULL;
-            }
-            if (ash_ast_function_take(
-                    function,
-                    &function_name,
-                    ASH_FUNCTION_POSIX,
-                    &body
-                ) != 0) {
-                ash_parser_fail(
-                    parser,
-                    ASH_PARSER_ERROR,
-                    node->location,
-                    "out of memory"
-                );
-                free(function_name);
-                ash_ast_destroy(body);
-                ash_ast_destroy(function);
-                ash_ast_destroy(node);
-                return NULL;
-            }
+            struct ash_source_location location = node->location;
             ash_ast_destroy(node);
-            return function;
+            return ash_parse_function_tail(parser, stop, location, function_name, ASH_FUNCTION_POSIX);
         }
     }
 
@@ -1316,6 +1251,59 @@ static struct ash_ast* ash_parse_for_after_keyword(
     return node;
 }
 
+/* Takes ownership of name. Both header forms install the same deferred body. */
+static struct ash_ast* ash_parse_function_tail(struct ash_parser* parser, const struct ash_parse_stop* stop, struct ash_source_location location, char* name, enum ash_function_syntax syntax) {
+    struct ash_ast* body = NULL;
+    struct ash_ast* function = NULL;
+    struct ash_token* token = ash_parser_peek(parser);
+    if (token == NULL)
+        goto fail;
+    if (token->kind == ASH_TOKEN_LPAREN) {
+        struct ash_source_location opening = token->location;
+        ash_parser_discard_token(parser);
+        token = ash_parser_peek(parser);
+        if (token == NULL)
+            goto fail;
+        if (token->kind == ASH_TOKEN_RPAREN) {
+            ash_parser_discard_token(parser);
+            if (syntax == ASH_FUNCTION_KEYWORD)
+                syntax = ASH_FUNCTION_KEYWORD_WITH_PARENS;
+        }
+        else if (syntax == ASH_FUNCTION_KEYWORD) {
+            /* In `function f (command)`, the parentheses are the body. */
+            body = ash_parse_group(parser, ASH_AST_SUBSHELL, opening, (struct ash_parse_stop){.token = ASH_TOKEN_RPAREN});
+            if (body == NULL)
+                goto fail;
+        }
+        else {
+            ash_parser_fail(parser, ash_parser_required_token_result(parser, token), token->location, "')' expected in function definition");
+            goto fail;
+        }
+    }
+    if (body == NULL) {
+        ash_parser_skip_newlines(parser);
+        body = ash_parse_command(parser, stop);
+        if (body == NULL)
+            goto fail;
+        if (body->kind == ASH_AST_SIMPLE || body->kind == ASH_AST_FUNCTION) {
+            ash_parser_fail(parser, ASH_PARSER_ERROR, body->location, "compound command expected after function name");
+            goto fail;
+        }
+    }
+    function = ash_ast_create(ASH_AST_FUNCTION, location);
+    if (function == NULL || ash_ast_function_take(function, &name, syntax, &body) != 0) {
+        ash_parser_fail(parser, ASH_PARSER_ERROR, location, "out of memory");
+        goto fail;
+    }
+    return function;
+
+fail:
+    free(name);
+    ash_ast_destroy(body);
+    ash_ast_destroy(function);
+    return NULL;
+}
+
 static struct ash_ast* ash_parse_command(
     struct ash_parser* parser,
     const struct ash_parse_stop* stop
@@ -1330,13 +1318,26 @@ static struct ash_ast* ash_parse_command(
     if (token == NULL) {
         return NULL;
     }
-    if (ash_parser_conditional_start(parser, token))
+    enum ash_command_keyword command_keyword = ash_parser_command_keyword(parser, token);
+    if (command_keyword == ASH_COMMAND_KEYWORD_CONDITIONAL)
         return ash_parse_conditional_command(parser, token->location);
+    if (command_keyword == ASH_COMMAND_KEYWORD_FUNCTION) {
+        struct ash_source_location location = token->location;
+        ash_parser_discard_token(parser);
+        token = ash_parser_peek(parser);
+        if (token == NULL)
+            return NULL;
+        char* name = token->kind == ASH_TOKEN_WORD ? ash_parser_word_name(parser, &token->word) : NULL;
+        if (name == NULL) {
+            ash_parser_fail(parser, ash_parser_required_token_result(parser, token), token->location, "function name expected");
+            return NULL;
+        }
+        ash_parser_discard_token(parser);
+        return ash_parse_function_tail(parser, stop, location, name, ASH_FUNCTION_KEYWORD);
+    }
     if (token->kind == ASH_TOKEN_LPAREN) {
         struct ash_source_location location = token->location;
-        struct ash_token opening;
-        (void)ash_parser_take(parser, &opening);
-        ash_token_destroy(&opening);
+        ash_parser_discard_token(parser);
         return ash_parse_group(
             parser,
             ASH_AST_SUBSHELL,
@@ -1351,9 +1352,7 @@ static struct ash_ast* ash_parse_command(
     switch (word) {
         case ASH_RESERVED_LBRACE: {
             struct ash_source_location location = token->location;
-            struct ash_token opening;
-            (void)ash_parser_take(parser, &opening);
-            ash_token_destroy(&opening);
+            ash_parser_discard_token(parser);
             return ash_parse_group(
                 parser,
                 ASH_AST_BRACE_GROUP,
@@ -1367,9 +1366,7 @@ static struct ash_ast* ash_parse_command(
         }
         case ASH_RESERVED_IF: {
             struct ash_source_location location = token->location;
-            struct ash_token keyword;
-            (void)ash_parser_take(parser, &keyword);
-            ash_token_destroy(&keyword);
+            ash_parser_discard_token(parser);
             struct ash_ast* node =
                 ash_parse_if_after_keyword(parser, location);
             if (node != NULL &&
@@ -1385,9 +1382,7 @@ static struct ash_ast* ash_parse_command(
                 word == ASH_RESERVED_WHILE ?
                     ASH_AST_WHILE : ASH_AST_UNTIL;
             struct ash_source_location location = token->location;
-            struct ash_token keyword;
-            (void)ash_parser_take(parser, &keyword);
-            ash_token_destroy(&keyword);
+            ash_parser_discard_token(parser);
             return ash_parse_loop_after_keyword(
                 parser,
                 location,
@@ -1396,16 +1391,12 @@ static struct ash_ast* ash_parse_command(
         }
         case ASH_RESERVED_FOR: {
             struct ash_source_location location = token->location;
-            struct ash_token keyword;
-            (void)ash_parser_take(parser, &keyword);
-            ash_token_destroy(&keyword);
+            ash_parser_discard_token(parser);
             return ash_parse_for_after_keyword(parser, location);
         }
         case ASH_RESERVED_CASE: {
             struct ash_source_location location = token->location;
-            struct ash_token keyword;
-            (void)ash_parser_take(parser, &keyword);
-            ash_token_destroy(&keyword);
+            ash_parser_discard_token(parser);
             return ash_parse_case_after_keyword(parser, location);
         }
         case ASH_RESERVED_NONE:
@@ -1772,7 +1763,7 @@ void ash_parser_init_at_with_config(
     *parser = (struct ash_parser){
         .result = ASH_PARSER_COMPLETE,
         .extended_pipeline_negation = config->extended_pipeline_negation,
-        .conditional_commands = config->conditional_commands,
+        .bash_command_keywords = config->bash_command_keywords,
     };
     ash_parser_alias_state_init(parser, config->aliases);
     ash_lexer_init_at_with_options(
