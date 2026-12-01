@@ -427,7 +427,8 @@ static int ash_pattern_compile_sequence(
         }
         if (character == '[' && source_offset < compiler->bracket_limit) {
             const char* start = compiler->input + source_offset;
-            const char* end = bx_glob_bracket_end(start, compiler->input + compiler->length);
+            enum bx_glob_bracket_mode mode = (compiler->options.flags & ASH_PATTERN_BASH_BRACKET_NAMES) ? BX_GLOB_BASH_NAMES : BX_GLOB_DEFAULT;
+            const char* end = bx_glob_bracket_end_for(start, compiler->input + compiler->length, mode);
             if (end != NULL) {
                 struct ash_pattern_term term = {
                     .kind = ASH_PATTERN_BRACKET,
@@ -695,7 +696,8 @@ static struct ash_bracket_atom ash_pattern_bracket_atom(const char* text, const 
         text++;
     }
     else if (*text == '[' && text + 1u < end && strchr(".=:", text[1]) != NULL) {
-        const char* close = bx_glob_notation_end(text, end);
+        const char* retry;
+        const char* close = bx_glob_scan_notation(text, end, bash_names ? BX_GLOB_BASH_NAMES : BX_GLOB_DEFAULT, &retry);
         if (close != NULL) {
             struct ash_bracket_atom atom = {
                 .end = close,

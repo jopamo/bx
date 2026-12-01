@@ -9,23 +9,34 @@
 #include <string.h>
 #include <wchar.h>
 
-/* Return past the closing delimiter of a bracket atom such as [:alpha:]. */
-static inline const char* bx_glob_notation_end(const char* text, const char* end) {
+enum bx_glob_bracket_mode { BX_GLOB_DEFAULT, BX_GLOB_GLIBC_CLASSES, BX_GLOB_BASH_NAMES };
+
+/* On failure, lookahead excludes other openers of this type up to *retry. */
+static inline const char* bx_glob_scan_notation(const char* text, const char* end, enum bx_glob_bracket_mode mode, const char** retry) {
     for (const char* p = text + 2; end - p >= 2; p++) {
         if (*p == '\\')
             p++;
         else if (p[0] == text[1] && p[1] == ']')
             return p + 2;
+        else if (mode == BX_GLOB_BASH_NAMES && *p == ']' && text[1] != '.') {
+            /* Only a collating symbol can contain an unquoted right bracket. */
+            *retry = p;
+            return NULL;
+        }
     }
+    *retry = end;
     return NULL;
 }
 
+static inline const char* bx_glob_notation_end(const char* text, const char* end) {
+    const char* retry;
+    return bx_glob_scan_notation(text, end, BX_GLOB_DEFAULT, &retry);
+}
+
 /* text points at '['. ']' is literal as the first member after negation. */
-static inline const char* bx_glob_bracket_end_with_classes(const char* text,
-                                                          const char* end,
-                                                          bool glibc_classes) {
+static inline const char* bx_glob_bracket_end_for(const char* text, const char* end, enum bx_glob_bracket_mode mode) {
     const char* p = text + 1;
-    unsigned missing_notation = 0;
+    const char* retry[] = {text, text, text};
     if (p < end && (*p == '!' || *p == '^'))
         p++;
     if (p < end && *p == ']')
@@ -37,7 +48,7 @@ static inline const char* bx_glob_bracket_end_with_classes(const char* text,
             return p + 1;
         } else if (*p == '[' && p + 1 < end &&
                    (p[1] == '.' || p[1] == '=' || p[1] == ':')) {
-            if (glibc_classes && p[1] == ':') {
+            if (mode == BX_GLOB_GLIBC_CLASSES && p[1] == ':') {
                 const char* name_end = p + 2;
                 while (name_end < end && *name_end >= 'a' && *name_end < 'z')
                     name_end++;
@@ -45,13 +56,11 @@ static inline const char* bx_glob_bracket_end_with_classes(const char* text,
                     p = name_end + 1;
                 continue;
             }
-            unsigned bit = p[1] == '.' ? 1u : p[1] == '=' ? 2u : 4u;
-            if (!(missing_notation & bit)) {
-                const char* next = bx_glob_notation_end(p, end);
+            unsigned kind = p[1] == '.' ? 0u : p[1] == '=' ? 1u : 2u;
+            if (p >= retry[kind]) {
+                const char* next = bx_glob_scan_notation(p, end, mode, &retry[kind]);
                 if (next)
                     p = next - 1;
-                else
-                    missing_notation |= bit;
             }
         }
     }
@@ -59,7 +68,7 @@ static inline const char* bx_glob_bracket_end_with_classes(const char* text,
 }
 
 static inline const char* bx_glob_bracket_end(const char* text, const char* end) {
-    return bx_glob_bracket_end_with_classes(text, end, false);
+    return bx_glob_bracket_end_for(text, end, BX_GLOB_DEFAULT);
 }
 
 static inline const char* bx_glob_skip_member(const char* atom, const char* end,
@@ -314,7 +323,7 @@ static inline void bx_glob_normalize_caret(char* pattern) {
             /* An invalid class name can leave its ']' available to
              * close the outer bracket; the shell uses its own grammar. */
             if (!after && p[1] == '^')
-                after = bx_glob_bracket_end_with_classes(p, end, true);
+                after = bx_glob_bracket_end_for(p, end, BX_GLOB_GLIBC_CLASSES);
             if (!after) {
                 const char* ranged = NULL;
                 int kind = bx_glob_scan_ranges(p, end, &ranged);
