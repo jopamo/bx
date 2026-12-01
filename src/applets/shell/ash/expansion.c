@@ -779,7 +779,19 @@ static bool ash_parameter_reference_state(const struct ash_shell* shell, const c
     return value != NULL;
 }
 
-static bool ash_select_parameter_operand(struct ash_shell* shell, const struct ash_word_part** effective, struct ash_word_part* view, struct ash_parameter_selection* selection) {
+/* A Bash alternative protects the positional bytes of unquoted $@ when
+ * the IFS join character exists and differs from its space separator. */
+static bool ash_operand_at_protects_members(const char* ifs) {
+    return ifs != NULL && *ifs != '\0' && *ifs != ' ';
+}
+
+enum ash_list_context { ASH_LIST_ARGUMENT, ASH_LIST_UNSPLIT, ASH_LIST_ASSIGNMENT };
+
+static bool ash_select_parameter_operand(struct ash_shell* shell,
+                                         enum ash_list_context list_context,
+                                         const struct ash_word_part** effective,
+                                         struct ash_word_part* view,
+                                         struct ash_parameter_selection* selection) {
     const struct ash_word_part* part = *effective;
     *selection = (struct ash_parameter_selection){0};
     struct ash_parameter_reference reference;
@@ -815,13 +827,19 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
     }
     char parameter = part->text[reference.start];
     bool list = reference.special && (parameter == '@' || parameter == '*');
-    if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (colon || (operator != '+' && operator != '-') || !ash_shell_policy_is_bash(&shell->policy)))) {
+    bool list_operator = colon ? parameter == '@' && operator == '-' : operator == '+' || operator == '-';
+    if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (!ash_shell_policy_is_bash(&shell->policy) || !list_operator))) {
         return ash_expansion_bad_substitution(shell, part->text);
     }
     bool missing;
     if (list) {
         const struct ash_positional_frame* args = ash_scope_positionals(shell);
         missing = args == NULL || args->count == 0u;
+        /* An unquoted assignment protects even an empty member. Unsplittable
+         * words also protect it when the IFS join character is not space. */
+        if (!missing && colon && args->count == 1u && args->values[0][0] == '\0') {
+            missing = ash_word_part_is_quoted(part) || list_context == ASH_LIST_ARGUMENT || (list_context == ASH_LIST_UNSPLIT && !ash_operand_at_protects_members(ash_var_get(shell, "IFS")));
+        }
     }
     else {
         bool null;
@@ -854,7 +872,7 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
         return true;
     }
     if (list) {
-        /* The set branch of ${@-word} or ${*-word} is the positional
+        /* The list branch of a positional default is the positional
          * expansion itself. Leave joining or field emission to its caller. */
         *view = (struct ash_word_part){.kind = ASH_WORD_PARAMETER, .quote = part->quote, .location = part->location, .text = parameter == '@' ? "${@}" : "${*}", .length = 4u};
         *effective = view;
@@ -946,6 +964,7 @@ struct ash_operand_frame {
     struct bx_text_buffer capture;
     struct ash_expansion_components message;
     enum ash_operand_word_context word_context;
+    enum ash_list_context list_context;
     bool capture_escape;
     struct bx_text_buffer snapshot;
     bool longest;
@@ -1026,9 +1045,9 @@ static void ash_operand_start_tildes(struct ash_operand_frame* frame, enum ash_t
     frame->value_started = frame->tilde_position = positions == ASH_TILDE_IN_VALUE;
 }
 
-static void ash_operand_frames_init(struct ash_operand_frames* frames, const struct ash_word* word, enum ash_tilde_positions positions) {
+static void ash_operand_frames_init(struct ash_operand_frames* frames, const struct ash_word* word, enum ash_tilde_positions positions, enum ash_list_context list_context) {
     *frames = (struct ash_operand_frames){.values = frames->inline_values, .count = 1u, .capacity = sizeof(frames->inline_values) / sizeof(frames->inline_values[0])};
-    frames->values[0] = (struct ash_operand_frame){.borrowed = word, .capture_index = SIZE_MAX};
+    frames->values[0] = (struct ash_operand_frame){.borrowed = word, .capture_index = SIZE_MAX, .list_context = list_context};
     ash_operand_start_tildes(&frames->values[0], positions);
 }
 
@@ -1080,6 +1099,11 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
         context = ASH_WORD_PATTERN;
     else if (selection->action == ASH_OPERAND_ERROR && selection->error_default == NULL && (ash_shell_expansion_lexer_options(shell).flags & ASH_LEXER_BASH_EXPANSION_QUOTES) != 0u)
         context = ASH_WORD_MESSAGE;
+    enum ash_list_context list_context = ASH_LIST_UNSPLIT;
+    if (selection->action == ASH_OPERAND_ASSIGN || (selection->action == ASH_OPERAND_SUBSTITUTE && parent->list_context == ASH_LIST_ASSIGNMENT))
+        list_context = ASH_LIST_ASSIGNMENT;
+    else if (selection->action == ASH_OPERAND_ERROR)
+        list_context = ASH_LIST_ARGUMENT;
     frames->values[frames->count++] = (struct ash_operand_frame){
         .owned = selection->word,
         .operand = true,
@@ -1088,6 +1112,7 @@ static bool ash_operand_frames_push(struct ash_shell* shell, struct ash_operand_
         .action = selection->action,
         .error_default = selection->error_default,
         .word_context = context,
+        .list_context = list_context,
         .capture_index = capture_index,
         .snapshot = selection->value,
         .longest = selection->longest,
@@ -1349,12 +1374,6 @@ static bool ash_parameter_is(const struct ash_word_part* part, char parameter) {
                                                 (part->length == 4u && part->text[0] == '$' && part->text[1] == '{' && part->text[2] == parameter && part->text[3] == '}'));
 }
 
-/* A Bash alternative protects the positional bytes of unquoted $@ when
- * the IFS join character exists and differs from its space separator. */
-static bool ash_operand_at_protects_members(const char* ifs) {
-    return ifs != NULL && *ifs != '\0' && *ifs != ' ';
-}
-
 /* Error words report fields, without pathname expansion. Keep source text
  * literal, but split an unquoted selected substitution, including its text. */
 static bool ash_operand_expand_part(struct ash_shell* shell,
@@ -1587,12 +1606,13 @@ static bool ash_expand_buffers(struct ash_shell* shell,
     bool assignment = context == ASH_EXPANSION_ASSIGNMENT || declaration;
     bool assignment_scalar = (assignment || context == ASH_EXPANSION_HERE_STRING) && ash_shell_policy_is_bash(&shell->policy);
     bool comparison = context == ASH_EXPANSION_COMPARISON || context == ASH_EXPANSION_PATTERN || regex;
+    enum ash_list_context list_context = assignment_scalar ? ASH_LIST_ASSIGNMENT : comparison ? ASH_LIST_UNSPLIT : ASH_LIST_ARGUMENT;
     enum ash_tilde_positions positions = ASH_TILDE_LEADING;
     if (context == ASH_EXPANSION_HERE_STRING)
         positions = ASH_TILDE_IN_VALUE;
     else if (assignment || (comparison && ash_bash_assignment_tildes(shell, word)))
         positions = ASH_TILDE_AFTER_EQUALS;
-    ash_operand_frames_init(&frames, word, positions);
+    ash_operand_frames_init(&frames, word, positions, list_context);
     struct ash_assignment_output assignment_output = {.buffer = pattern != NULL ? pattern : value, .pattern_escape = pattern != NULL ? &pattern_escape : NULL, .regex = regex};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
@@ -1602,8 +1622,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         if (!frame->entered) {
             /* Default and alternate operands inherit the value context; a
              * private pattern, arithmetic expression or error word does not. */
-            if (assignment_scalar && frame->operand && frame->action == ASH_OPERAND_SUBSTITUTE && !frame->result_quoted &&
-                (frame->capture_index == SIZE_MAX || frames.values[frame->capture_index].action == ASH_OPERAND_ASSIGN))
+            if (assignment_scalar && frame->operand && frame->action == ASH_OPERAND_SUBSTITUTE && !frame->result_quoted && frame->list_context == ASH_LIST_ASSIGNMENT)
                 ash_operand_start_tildes(frame, ASH_TILDE_IN_VALUE);
             struct ash_tilde_prefix prefix = {0};
             if (!ash_operand_leading_tilde(shell, &frames, active_word, comparison || assignment_scalar, &prefix)) {
@@ -1663,7 +1682,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             continue;
         }
         struct ash_parameter_selection selection;
-        if (!ash_select_parameter_operand(shell, &part, &suffix, &selection)) {
+        if (!ash_select_parameter_operand(shell, frame->list_context, &part, &suffix, &selection)) {
             goto fail;
         }
         if (selection.kind == ASH_PARAMETER_NO_FIELDS)
@@ -2481,7 +2500,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
     struct bx_text_buffer component = {0};
     bool positional_word = false;
     struct ash_operand_frames frames;
-    ash_operand_frames_init(&frames, word, ash_bash_assignment_tildes(shell, word) ? ASH_TILDE_AFTER_EQUALS : ASH_TILDE_LEADING);
+    ash_operand_frames_init(&frames, word, ash_bash_assignment_tildes(shell, word) ? ASH_TILDE_AFTER_EQUALS : ASH_TILDE_LEADING, ASH_LIST_ARGUMENT);
     struct ash_assignment_output assignment_output = {.components = components};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
@@ -2575,7 +2594,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             continue;
         }
         struct ash_parameter_selection selection;
-        if (!ash_select_parameter_operand(shell, &part, &suffix, &selection)) {
+        if (!ash_select_parameter_operand(shell, frame->list_context, &part, &suffix, &selection)) {
             goto fail;
         }
         if (selection.kind == ASH_PARAMETER_NO_FIELDS) {
