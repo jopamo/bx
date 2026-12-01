@@ -181,6 +181,16 @@ static const char* ash_arithmetic_resolve(const struct ash_shell* shell, struct 
     return error;
 }
 
+static const char* ash_arithmetic_store(struct ash_shell* shell, const struct ash_arithmetic_entry* target, long value, struct ash_arithmetic_error* diagnostic) {
+    char text[sizeof(long) * CHAR_BIT + 2u];
+    snprintf(text, sizeof(text), "%ld", value);
+    if (!ash_var_set_with_export(shell, target->name, target->name_length, text, false)) {
+        diagnostic->reported = true;
+        return "variable assignment failed";
+    }
+    return NULL;
+}
+
 static const char* ash_arithmetic_reduce(struct ash_shell* shell,
                                          struct ash_arithmetic_stack* operators,
                                          struct ash_arithmetic_stack* values,
@@ -323,12 +333,9 @@ static const char* ash_arithmetic_reduce(struct ash_shell* shell,
                 return "unsupported operator";
         }
         if (assignment) {
-            char text[sizeof(long) * CHAR_BIT + 2u];
-            snprintf(text, sizeof(text), "%ld", value);
-            if (!ash_var_set_with_export(shell, left_entry.name, left_entry.name_length, text, false)) {
-                diagnostic->reported = true;
-                return "variable assignment failed";
-            }
+            error = ash_arithmetic_store(shell, &left_entry, value, diagnostic);
+            if (error != NULL)
+                return error;
         }
     }
     if (operator == ARITH_LOGICAL_OR || operator == ARITH_LOGICAL_AND || operator == ARITH_CONDITIONAL) {
@@ -449,6 +456,30 @@ static size_t ash_arithmetic_skip_space(const char* expression, size_t length, s
     return position;
 }
 
+static int ash_arithmetic_step(const char* expression, size_t length, size_t position) {
+    if (length - position < 2u || expression[position] != expression[position + 1u])
+        return 0;
+    return expression[position] == '+' ? 1 : expression[position] == '-' ? -1 : 0;
+}
+
+static const char* ash_arithmetic_update(struct ash_shell* shell, struct ash_arithmetic_entry* target, int step, bool prefix, bool suppressed, struct ash_arithmetic_error* diagnostic) {
+    long value = 0;
+    if (!suppressed) {
+        const char* error = ash_arithmetic_resolve(shell, target, diagnostic);
+        if (error != NULL)
+            return error;
+        long updated;
+        if (__builtin_add_overflow(target->value, step, &updated))
+            return "integer overflow";
+        error = ash_arithmetic_store(shell, target, updated, diagnostic);
+        if (error != NULL)
+            return error;
+        value = prefix ? updated : target->value;
+    }
+    *target = (struct ash_arithmetic_entry){.value = value};
+    return NULL;
+}
+
 bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, size_t length, long* result, struct ash_arithmetic_error* diagnostic) {
     *diagnostic = (struct ash_arithmetic_error){0};
     bool bash = ash_shell_policy_is_bash(&shell->policy);
@@ -467,9 +498,29 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
     bool suppressed = false;
     for (; position < length && error == NULL; position = ash_arithmetic_skip_space(expression, length, position, whitespace)) {
         unsigned char character = (unsigned char)expression[position];
-        if (length - position >= 2u && (character == '+' || character == '-') && expression[position + 1u] == (char)character) {
-            error = "unsupported operator";
-            break;
+        int prefix = 0;
+        int step = ash_arithmetic_step(expression, length, position);
+        if (step != 0) {
+            if (!bash) {
+                error = "unsupported operator";
+                break;
+            }
+            if (!operand && values.entries[values.count - 1u].name != NULL) {
+                error = ash_arithmetic_update(shell, &values.entries[values.count - 1u], step, false, suppressed, diagnostic);
+                position += 2u;
+                continue;
+            }
+            /* Without a following name, parse separate signs (e.g. --7). */
+            size_t next = ash_arithmetic_skip_space(expression, length, position + 2u, whitespace);
+            if (next < length && ash_is_name_start((unsigned char)expression[next])) {
+                if (!operand) {
+                    error = "unexpected increment or decrement";
+                    break;
+                }
+                prefix = step;
+                position = next;
+                character = (unsigned char)expression[position];
+            }
         }
         if (operand) {
             enum ash_arithmetic_operator operator;
@@ -489,6 +540,12 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
                 }
                 value.name = expression + start;
                 value.name_length = position - start;
+                if (prefix != 0) {
+                    error = ash_arithmetic_update(shell, &value, prefix, true, suppressed, diagnostic);
+                    size_t next = ash_arithmetic_skip_space(expression, length, position, whitespace);
+                    if (error == NULL && ash_arithmetic_step(expression, length, next) != 0)
+                        error = "invalid assignment target";
+                }
             }
             else if (character >= '0' && character <= '9') {
                 unsigned long magnitude;
