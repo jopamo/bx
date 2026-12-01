@@ -8,13 +8,19 @@
 struct ash_ast;
 struct ash_shell;
 
+struct ash_function_body;
+
 struct ash_function {
-    /* Context-owned node containing an owned name and deep-cloned AST body. */
     char* name;
-    struct ash_ast* body;
-    struct ash_source_location definition_location;
+    struct ash_function_body* body;
     struct ash_function* next;
 };
+
+/* Lookup borrows a table entry. Pin its definition before running shell code. */
+struct ash_function_body* ash_function_body_retain(const struct ash_function* function);
+const struct ash_ast* ash_function_body_ast(const struct ash_function_body* body);
+struct ash_source_location ash_function_body_location(const struct ash_function_body* body);
+void ash_function_body_release(struct ash_shell* shell, struct ash_function_body* body);
 
 const struct ash_function* ash_function_find(
     const struct ash_shell* shell,

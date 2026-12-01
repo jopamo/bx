@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -6,6 +7,40 @@
 #include "applets/shell/ash/diagnostic.h"
 #include "applets/shell/ash/functions.h"
 #include "applets/shell/ash/shell_context.h"
+
+/* Only this owner can destroy the tree. Execution borrows its syntax, not
+ * command argv, scopes, expanded heredocs or descriptor transactions. */
+struct ash_function_body {
+    struct ash_ast* ast;
+    struct ash_source_location definition_location;
+    size_t references;
+};
+
+struct ash_function_body* ash_function_body_retain(const struct ash_function* function) {
+    struct ash_function_body* body = function->body;
+    assert(body->references != 0u);
+    if (body->references == SIZE_MAX)
+        return NULL;
+    body->references++;
+    return body;
+}
+
+const struct ash_ast* ash_function_body_ast(const struct ash_function_body* body) {
+    return body->ast;
+}
+
+struct ash_source_location ash_function_body_location(const struct ash_function_body* body) {
+    return body->definition_location;
+}
+
+void ash_function_body_release(struct ash_shell* shell, struct ash_function_body* body) {
+    assert(body->references != 0u);
+    if (--body->references == 0u) {
+        ash_ast_destroy(body->ast);
+        ash_source_identity_release(shell, body->definition_location.identity);
+        free(body);
+    }
+}
 
 const struct ash_function* ash_function_find(
     const struct ash_shell* shell,
@@ -19,6 +54,11 @@ const struct ash_function* ash_function_find(
         }
     }
     return NULL;
+}
+
+static bool ash_function_location_valid(const struct ash_shell* shell, const struct ash_source_location* location) {
+    return ash_source_location_valid(location) && location->identity != NULL && ash_source_identity_is_owned(shell, location->identity) &&
+           location->identity->published && location->identity->reference_count != 0u && location->source == location->identity->name;
 }
 
 bool ash_functions_invariants(const struct ash_shell* shell) {
@@ -39,19 +79,8 @@ bool ash_functions_invariants(const struct ash_shell* shell) {
          function != NULL;
          function = function->next) {
         if (function->name == NULL || function->name[0] == '\0' ||
-            function->body == NULL ||
-            !ash_source_location_valid(
-                &function->definition_location
-            ) ||
-            function->definition_location.identity == NULL ||
-            !ash_source_identity_is_owned(
-                shell,
-                function->definition_location.identity
-            ) ||
-            !function->definition_location.identity->published ||
-            function->definition_location.identity->reference_count == 0u ||
-            function->definition_location.source !=
-                function->definition_location.identity->name) {
+            function->body == NULL || function->body->references == 0u || function->body->ast == NULL ||
+            !ash_function_location_valid(shell, &function->body->definition_location)) {
             return false;
         }
         for (const struct ash_function* duplicate = function->next;
@@ -72,16 +101,7 @@ bool ash_function_define(
     struct ash_source_location definition_location
 ) {
     if (shell == NULL || name == NULL || name[0] == '\0' ||
-        body == NULL ||
-        !ash_source_location_valid(&definition_location) ||
-        definition_location.identity == NULL ||
-        !ash_source_identity_is_owned(
-            shell,
-            definition_location.identity
-        ) ||
-        !definition_location.identity->published ||
-        definition_location.source !=
-            definition_location.identity->name) {
+        body == NULL || !ash_function_location_valid(shell, &definition_location)) {
         return false;
     }
     assert(ash_functions_invariants(shell));
@@ -89,27 +109,23 @@ bool ash_function_define(
         ash_diag(shell, "source nesting overflow");
         return false;
     }
-    struct ash_ast* body_copy = ash_ast_clone(body);
-    if (body_copy == NULL) {
+    struct ash_function_body* replacement = malloc(sizeof(*replacement));
+    if (replacement == NULL || (replacement->ast = ash_ast_clone(body)) == NULL) {
         ash_diag_oom(shell);
-        ash_source_identity_release(
-            shell,
-            definition_location.identity
-        );
+        free(replacement);
+        ash_source_identity_release(shell, definition_location.identity);
         return false;
     }
+    replacement->definition_location = definition_location;
+    replacement->references = 1u;
 
     for (struct ash_function* function = shell->functions;
          function != NULL;
          function = function->next) {
         if (strcmp(function->name, name) == 0) {
-            struct ash_ast* old_body = function->body;
-            struct ash_source_identity* old_identity =
-                function->definition_location.identity;
-            function->body = body_copy;
-            function->definition_location = definition_location;
-            ash_ast_destroy(old_body);
-            ash_source_identity_release(shell, old_identity);
+            struct ash_function_body* old = function->body;
+            function->body = replacement;
+            ash_function_body_release(shell, old);
             assert(ash_functions_invariants(shell));
             return true;
         }
@@ -121,20 +137,21 @@ bool ash_function_define(
         ash_diag_oom(shell);
         free(function);
         free(name_copy);
-        ash_ast_destroy(body_copy);
-        ash_source_identity_release(
-            shell,
-            definition_location.identity
-        );
+        ash_function_body_release(shell, replacement);
         return false;
     }
     function->name = name_copy;
-    function->body = body_copy;
-    function->definition_location = definition_location;
+    function->body = replacement;
     function->next = shell->functions;
     shell->functions = function;
     assert(ash_functions_invariants(shell));
     return true;
+}
+
+static void ash_function_destroy(struct ash_shell* shell, struct ash_function* function) {
+    ash_function_body_release(shell, function->body);
+    free(function->name);
+    free(function);
 }
 
 void ash_function_unset(struct ash_shell* shell, const char* name) {
@@ -143,12 +160,7 @@ void ash_function_unset(struct ash_shell* shell, const char* name) {
         struct ash_function* function = *link;
         if (strcmp(function->name, name) == 0) {
             *link = function->next;
-            struct ash_source_identity* identity =
-                function->definition_location.identity;
-            free(function->name);
-            ash_ast_destroy(function->body);
-            free(function);
-            ash_source_identity_release(shell, identity);
+            ash_function_destroy(shell, function);
             assert(ash_functions_invariants(shell));
             return;
         }
@@ -160,12 +172,7 @@ void ash_functions_destroy(struct ash_shell* shell) {
     while (shell->functions != NULL) {
         struct ash_function* function = shell->functions;
         shell->functions = function->next;
-        struct ash_source_identity* identity =
-            function->definition_location.identity;
-        free(function->name);
-        ash_ast_destroy(function->body);
-        free(function);
-        ash_source_identity_release(shell, identity);
+        ash_function_destroy(shell, function);
     }
     assert(ash_functions_invariants(shell));
 }

@@ -1593,9 +1593,9 @@ static int ash_run_builtin(struct ash_shell* shell, enum ash_builtin_kind builti
     return 1;
 }
 
-static int ash_execute_function(
+static int ash_execute_function_body(
     struct ash_shell* shell,
-    const struct ash_function* function,
+    const struct ash_function_body* body,
     const struct ash_command* command
 ) {
     struct ash_source_location caller =
@@ -1604,22 +1604,14 @@ static int ash_execute_function(
         ash_diag(shell, "function call has no source location");
         return 2;
     }
-    struct ash_ast* invocation_body = ash_ast_clone(function->body);
-    if (invocation_body == NULL) {
-        ash_diag_oom(shell);
-        return 2;
-    }
-
     bool temporary_scope = command->assignment_count != 0u;
     struct ash_redirection_transaction saved_fds;
     ash_redirection_transaction_init(&saved_fds);
     if (ash_redirection_transaction_apply(shell, command, &saved_fds) != 0) {
-        ash_ast_destroy(invocation_body);
         return 1;
     }
     if (!ash_prepare_scoped_command(shell, command, true)) {
         (void)ash_redirection_transaction_rollback(shell, &saved_fds);
-        ash_ast_destroy(invocation_body);
         return 2;
     }
 
@@ -1632,7 +1624,6 @@ static int ash_execute_function(
                 ASH_SCOPE_TEMPORARY_ASSIGNMENT
             );
         }
-        ash_ast_destroy(invocation_body);
         return 2;
     }
     unsigned int caller_loop_depth = shell->control.loop_depth;
@@ -1642,7 +1633,7 @@ static int ash_execute_function(
             shell,
             &execution_frame,
             command->words[0],
-            function->definition_location,
+            ash_function_body_location(body),
             caller
         )) {
         ash_diag(shell, "source nesting overflow");
@@ -1658,11 +1649,10 @@ static int ash_execute_function(
                 ASH_SCOPE_TEMPORARY_ASSIGNMENT
             );
         }
-        ash_ast_destroy(invocation_body);
         return 2;
     }
     ash_control_enter_function(shell);
-    int status = ash_execute_ast(shell, invocation_body);
+    int status = ash_execute_ast(shell, ash_function_body_ast(body));
     (void)ash_control_consume_return(shell, &status);
     ash_control_leave_function(shell);
     bool execution_frame_pop = ash_execution_pop(
@@ -1686,12 +1676,22 @@ static int ash_execute_function(
             ASH_SCOPE_TEMPORARY_ASSIGNMENT
         );
     }
-    ash_ast_destroy(invocation_body);
     if (!execution_frame_pop ||
         function_scope_pop != ASH_SCOPE_POP_OK ||
         temporary_scope_pop != ASH_SCOPE_POP_OK) {
         return 2;
     }
+    return status;
+}
+
+static int ash_execute_function(struct ash_shell* shell, const struct ash_function* function, const struct ash_command* command) {
+    struct ash_function_body* body = ash_function_body_retain(function);
+    if (body == NULL) {
+        ash_diag(shell, "function nesting overflow");
+        return 2;
+    }
+    int status = ash_execute_function_body(shell, body, command);
+    ash_function_body_release(shell, body);
     return status;
 }
 
