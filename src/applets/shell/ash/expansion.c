@@ -827,14 +827,16 @@ static bool ash_select_parameter_operand(struct ash_shell* shell,
     }
     char parameter = part->text[reference.start];
     bool list = reference.special && (parameter == '@' || parameter == '*');
-    bool list_operator = colon ? parameter == '@' && operator == '-' : operator == '+' || operator == '-';
+    bool list_operator = (operator == '+' || operator == '-') && (!colon || parameter == '@');
     if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (!ash_shell_policy_is_bash(&shell->policy) || !list_operator))) {
         return ash_expansion_bad_substitution(shell, part->text);
     }
     bool missing;
+    bool empty_list = false;
     if (list) {
         const struct ash_positional_frame* args = ash_scope_positionals(shell);
-        missing = args == NULL || args->count == 0u;
+        empty_list = args == NULL || args->count == 0u;
+        missing = empty_list;
         /* An unquoted assignment protects even an empty member. Unsplittable
          * words also protect it when the IFS join character is not space. */
         if (!missing && colon && args->count == 1u && args->values[0][0] == '\0') {
@@ -868,7 +870,7 @@ static bool ash_select_parameter_operand(struct ash_shell* shell,
         return true;
     }
     if (operator == '+') {
-        selection->kind = list && parameter == '@' ? ASH_PARAMETER_NO_FIELDS : ASH_PARAMETER_SELECTED_VALUE;
+        selection->kind = empty_list && parameter == '@' ? ASH_PARAMETER_NO_FIELDS : ASH_PARAMETER_SELECTED_VALUE;
         return true;
     }
     if (list) {
