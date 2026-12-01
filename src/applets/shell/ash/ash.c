@@ -146,17 +146,6 @@ static void ash_print_exported_variable(
     }
 }
 
-static void ash_print_scalar_variable(
-    const struct ash_var* var,
-    void* user_data
-) {
-    (void)user_data;
-    const char* value = ash_value_get_scalar(&var->value);
-    if (value != NULL) {
-        printf("%s=%s\n", var->name, value);
-    }
-}
-
 static void* ash_malloc_bytes(const struct ash_shell* shell, size_t size) {
     void* out = malloc(size);
     if (out == NULL && size != 0u) {
@@ -1038,6 +1027,27 @@ struct ash_option_output {
     int error;
 };
 
+static bool ash_write_assignment_value(const char* value) {
+    if (strcmp(value, "'") == 0)
+        return fputs("\\'", stdout) != EOF;
+    for (const char* p = value; *p != '\0'; p++) {
+        if (ash_is_name_char((unsigned char)*p) || strchr("%+,-./:=@", *p) != NULL)
+            continue;
+        if (p != value && (*p == '#' || (*p == '~' && p[-1] != ':')))
+            continue;
+        return bx_output_quote_write_single(stdout, value);
+    }
+    return fputs(value, stdout) != EOF;
+}
+
+static void ash_print_scalar_variable(const struct ash_var* var, void* context) {
+    int* error = context;
+    const char* value = ash_value_get_scalar(&var->value);
+    if (*error == 0 && value != NULL && (fprintf(stdout, "%s=", var->name) < 0 || !ash_write_assignment_value(value) || fputc('\n', stdout) == EOF)) {
+        *error = errno != 0 ? errno : EIO;
+    }
+}
+
 static bool ash_print_shell_option(const char* name, bool enabled, void* context) {
     struct ash_option_output* output = context;
     errno = 0;
@@ -1051,7 +1061,15 @@ static bool ash_print_shell_option(const char* name, bool enabled, void* context
 
 static int ash_builtin_set(struct ash_shell* shell, const struct ash_command* command) {
     if (command->word_count == 1u) {
-        ash_vars_visit_visible(shell, ash_print_scalar_variable, NULL);
+        int error = 0;
+        ash_vars_visit_visible(shell, ash_print_scalar_variable, &error);
+        if (fflush(stdout) == EOF && error == 0)
+            error = errno != 0 ? errno : EIO;
+        if (error != 0) {
+            ash_exec_error(shell, "set: variable output", error);
+            clearerr(stdout);
+            return ash_special_builtin_error_status(shell, command, 1);
+        }
         return 0;
     }
 
