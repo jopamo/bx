@@ -499,19 +499,25 @@ static bool ash_expand_part(
 }
 
 static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buffer* output, const char* text, size_t length, bool quoted, enum ash_pattern_domain domain, bool* pending_escape) {
+    bool bash_pathname = domain == ASH_PATTERN_PATHNAME && ash_shell_policy_is_bash(&shell->policy);
     for (size_t i = 0u; i < length; i++) {
         char character = text[i];
-        if (quoted && (character == '\\' || character == '*' || character == '?' || character == '[' || character == ']' || character == '!' || character == '^' || character == '-' ||
-                       character == '.' || character == '=' || character == ':' || (character == '/' && domain == ASH_PATTERN_PATHNAME && ash_shell_policy_is_bash(&shell->policy)))) {
-            /* A pending pattern backslash already quotes this byte. */
-            if (!*pending_escape && !ash_expansion_append_char(shell, output, '\\')) {
+        if (quoted &&
+            (character == '\\' || character == '*' || character == '?' || character == '[' || character == ']' || character == '!' || character == '^' || character == '-' || character == '.' ||
+             character == '=' || character == ':' || (character == '/' && bash_pathname)) &&
+            (!*pending_escape || (bash_pathname && character != '/'))) {
+            /* Bash quotes pathname metacharacters independently of backslashes
+             * supplied by an expansion. Separators and string patterns can
+             * reuse the pending escape. */
+            if (!ash_expansion_append_char(shell, output, '\\')) {
                 return false;
             }
+            *pending_escape = !*pending_escape;
         }
         if (!ash_expansion_append_char(shell, output, character)) {
             return false;
         }
-        *pending_escape = !quoted && character == '\\' && !*pending_escape;
+        *pending_escape = character == '\\' && !*pending_escape;
     }
     return true;
 }
