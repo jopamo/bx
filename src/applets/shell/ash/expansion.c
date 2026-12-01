@@ -56,8 +56,13 @@ static bool ash_expansion_bad_substitution(struct ash_shell* shell, const char* 
     return ash_expansion_fail(shell, ash_shell_policy_noninteractive_posix(&shell->policy, shell->forked_execution));
 }
 
-static uint32_t ash_expansion_pattern_flags(const struct ash_shell* shell) {
-    return ash_shell_policy_is_bash(&shell->policy) ? ASH_PATTERN_BASH_BRACKET_NAMES | ASH_PATTERN_BASH_TRAILING_ESCAPE : 0u;
+static uint32_t ash_expansion_pattern_flags(const struct ash_shell* shell, enum ash_pattern_domain domain) {
+    if (!ash_shell_policy_is_bash(&shell->policy))
+        return 0u;
+    uint32_t flags = ASH_PATTERN_BASH_BRACKET_NAMES | ASH_PATTERN_BASH_TRAILING_ESCAPE;
+    if (domain == ASH_PATTERN_PATHNAME && ash_shopt_enabled(&shell->shopt, ASH_SHOPT_DOTGLOB))
+        flags |= ASH_PATTERN_MATCH_DOTFILES;
+    return flags;
 }
 
 static bool ash_pathname_expansion_enabled(
@@ -1835,7 +1840,7 @@ static bool ash_parameter_remove_match(struct ash_shell* shell, struct ash_opera
     if (frame->capture.length == 0u) {
         goto complete;
     }
-    const struct ash_pattern_options options = {.purpose = ASH_PATTERN_PARAMETER_REMOVE, .domain = ASH_PATTERN_STRING, .flags = ash_expansion_pattern_flags(shell)};
+    const struct ash_pattern_options options = {.purpose = ASH_PATTERN_PARAMETER_REMOVE, .domain = ASH_PATTERN_STRING, .flags = ash_expansion_pattern_flags(shell, ASH_PATTERN_STRING)};
     enum ash_pattern_compile_result compiled = ash_pattern_compile(frame->capture.data, frame->capture.length, &options, &pattern);
     if (compiled != ASH_PATTERN_COMPILE_OK) {
         if (compiled == ASH_PATTERN_COMPILE_NO_MEMORY) {
@@ -1941,7 +1946,7 @@ bool ash_expand_case_pattern(struct ash_shell* shell, const struct ash_word* wor
     if (!ash_expand(shell, word, ASH_EXPANSION_PATTERN, &expanded, NULL)) {
         return false;
     }
-    const struct ash_pattern_options options = {.purpose = ASH_PATTERN_CASE, .domain = ASH_PATTERN_STRING, .flags = ash_expansion_pattern_flags(shell)};
+    const struct ash_pattern_options options = {.purpose = ASH_PATTERN_CASE, .domain = ASH_PATTERN_STRING, .flags = ash_expansion_pattern_flags(shell, ASH_PATTERN_STRING)};
     struct ash_pattern pattern = {0};
     enum ash_pattern_compile_result compiled = ash_pattern_compile(expanded, strlen(expanded), &options, &pattern);
     free(expanded);
@@ -2273,7 +2278,7 @@ static bool ash_expand_pathnames(
         }
 
         struct ash_pathname_matches matches;
-        enum ash_pathname_expansion_result result = ash_pathname_expand(patterns->values[i], ash_expansion_pattern_flags(shell), &matches);
+        enum ash_pathname_expansion_result result = ash_pathname_expand(patterns->values[i], ash_expansion_pattern_flags(shell, ASH_PATTERN_PATHNAME), &matches);
         if (result == ASH_PATHNAME_EXPANSION_ERROR) {
             int error = errno;
             ash_expanded_fields_destroy(&expanded);
@@ -2366,7 +2371,7 @@ enum ash_redirection_expansion_result ash_expand_redirection(
     }
 
     struct ash_pathname_matches matches;
-    enum ash_pathname_expansion_result result = ash_pathname_expand(pattern, ash_expansion_pattern_flags(shell), &matches);
+    enum ash_pathname_expansion_result result = ash_pathname_expand(pattern, ash_expansion_pattern_flags(shell, ASH_PATTERN_PATHNAME), &matches);
     free(pattern);
     if (result == ASH_PATHNAME_EXPANSION_ERROR) {
         int error = errno;
