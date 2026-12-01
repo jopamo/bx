@@ -144,7 +144,7 @@ ash_input_execute_buffer(struct ash_shell* shell, struct ash_input_parser* state
         if (result != ASH_PARSER_COMPLETE) {
             if (ash_shell_policy_is_bash(&shell->policy) && parser->has_lookahead && parser->lookahead.kind > ASH_TOKEN_NEWLINE && parser->error != NULL &&
                 strcmp(parser->error, "command separator expected") == 0)
-                ash_diag_parse(shell, parser->error_location, "syntax error near unexpected token `%s'", ash_token_kind_name(parser->lookahead.kind));
+                ash_diag_unexpected_operator(shell, ash_parser_token_site(parser, &parser->lookahead), ash_token_kind_name(parser->lookahead.kind), origin, input, length);
             else
                 ash_diag_parse(shell, parser->error_location, "%s", ash_input_parser_diagnostic(parser->error));
             ash_shell_context_end_parse(shell);

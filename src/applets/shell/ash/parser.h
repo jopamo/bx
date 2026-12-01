@@ -92,6 +92,8 @@ void ash_parser_init_at_with_config(
     const struct ash_parser_config* config
 );
 void ash_parser_destroy(struct ash_parser* parser);
+/* Physical invocation site of a token, including tokens supplied by aliases. */
+struct ash_source_location ash_parser_token_site(const struct ash_parser* parser, const struct ash_token* token);
 /* Publish one complete command without reading the next; NULL denotes EOF. */
 enum ash_parser_result ash_parser_parse_complete_command(struct ash_parser* parser, struct ash_ast** command);
 /* Clone an unbound boundary into unowned storage; input and source identity remain borrowed. */

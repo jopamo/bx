@@ -25,6 +25,7 @@ void ash_diag_parse(
     const char* format,
     ...
 ) __attribute__((format(printf, 3, 4)));
+void ash_diag_unexpected_operator(const struct ash_shell* shell, struct ash_source_location location, const char* token, struct ash_source_location origin, const char* input, size_t length);
 bool ash_diag_oom(const struct ash_shell* shell);
 void ash_exec_error(
     const struct ash_shell* shell,

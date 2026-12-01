@@ -1,6 +1,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "applets/shell/ash/diagnostic.h"
 #include "applets/shell/ash/shell_context.h"
@@ -203,6 +204,30 @@ void ash_diag_parse(
         arguments
     );
     va_end(arguments);
+}
+
+void ash_diag_unexpected_operator(const struct ash_shell* shell, struct ash_source_location location, const char* token, struct ash_source_location origin, const char* input, size_t length) {
+    ash_diag_parse(shell, location, "syntax error near unexpected token `%s'", token);
+    if (ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_INTERACTIVE) || location.identity != origin.identity || location.line < origin.line)
+        return;
+
+    /* Use physical input, not the alias replacement or the outer eval call.
+     * The prefix projects eval line numbers; the slice is in local coordinates. */
+    for (size_t line = origin.line; length != 0u; line++) {
+        const char* newline = memchr(input, '\n', length);
+        size_t bytes = newline != NULL ? (size_t)(newline - input) : length;
+        if (line == location.line) {
+            ash_diag_prefix(shell, ASH_DIAGNOSTIC_PARSE, location);
+            fputc('`', stderr);
+            (void)fwrite(input, 1u, bytes, stderr);
+            fputs("'\n", stderr);
+            return;
+        }
+        if (newline == NULL)
+            return;
+        input = newline + 1;
+        length -= bytes + 1u;
+    }
 }
 
 bool ash_diag_oom(const struct ash_shell* shell) {
