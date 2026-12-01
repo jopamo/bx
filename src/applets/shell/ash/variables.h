@@ -29,6 +29,8 @@ struct ash_var {
     struct ash_value value;
     /* Metadata is orthogonal to the tagged value and composes as flags. */
     uint32_t attributes;
+    /* Only the initial Bash BASHPID binding owns a fixed-size PID buffer. */
+    bool process_id;
     /* Only OPTIND uses this byte offset into the current option word. */
     size_t option_offset;
     struct ash_var* next;
@@ -54,6 +56,8 @@ const char* ash_var_get_indexed(const struct ash_shell* shell, const char* name,
 bool ash_var_take_rematch(struct ash_shell* shell, struct ash_value* captures);
 /* Binding existence includes declarations whose scalar value remains unset. */
 bool ash_var_exists(const struct ash_shell* shell, const char* name);
+/* Inspect the stored scalar for listings, without evaluating a dynamic name. */
+const char* ash_var_stored_scalar(const struct ash_var* variable);
 bool ash_var_attributes_valid(uint32_t attributes);
 bool ash_var_list_invariants(const struct ash_var* variables);
 bool ash_var_has_attribute(

@@ -139,7 +139,7 @@ static void ash_print_exported_variable(
 ) {
     (void)user_data;
     if ((var->attributes & ASH_VAR_ATTR_EXPORT) != 0u) {
-        const char* value = ash_value_get_scalar(&var->value);
+        const char* value = ash_var_stored_scalar(var);
         if (value != NULL) {
             printf("%s=%s\n", var->name, value);
         }
@@ -751,7 +751,7 @@ static void ash_print_readonly_variable(const struct ash_var* var, void* user_da
     if (!*success || (var->attributes & ASH_VAR_ATTR_READONLY) == 0u) {
         return;
     }
-    const char* value = ash_value_get_scalar(&var->value);
+    const char* value = ash_var_stored_scalar(var);
     *success = fputs("readonly ", stdout) != EOF && fputs(var->name, stdout) != EOF && (value == NULL || (fputc('=', stdout) != EOF && bx_output_quote_write_single(stdout, value))) &&
                fputc('\n', stdout) != EOF;
 }
@@ -1042,7 +1042,7 @@ static bool ash_write_assignment_value(const char* value) {
 
 static void ash_print_scalar_variable(const struct ash_var* var, void* context) {
     int* error = context;
-    const char* value = ash_value_get_scalar(&var->value);
+    const char* value = ash_var_stored_scalar(var);
     if (*error == 0 && value != NULL && (fprintf(stdout, "%s=", var->name) < 0 || !ash_write_assignment_value(value) || fputc('\n', stdout) == EOF)) {
         *error = errno != 0 ? errno : EIO;
     }

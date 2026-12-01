@@ -128,25 +128,24 @@ static const struct ash_var* ash_var_find_len_const(
     return binding.variable;
 }
 
+enum { ASH_PID_TEXT_SIZE = sizeof(pid_t) * CHAR_BIT + 1u };
+
+static void ash_var_refresh_pid(const struct ash_var* var) {
+    if (var->process_id)
+        snprintf(var->value.data.scalar, ASH_PID_TEXT_SIZE, "%" PRIdMAX, (intmax_t)getpid());
+}
+
+const char* ash_var_stored_scalar(const struct ash_var* var) {
+    const char* text = ash_value_get_scalar(&var->value);
+    return var->process_id && text[0] == '\0' ? NULL : text;
+}
+
 const char* ash_var_get_len(
     const struct ash_shell* shell,
     const char* name,
     size_t length
 ) {
-    struct ash_scope_binding binding;
-    if (ash_scope_lookup(
-            shell,
-            name,
-            length,
-            ASH_SCOPE_LOOKUP_VISIBLE,
-            true,
-            &binding
-        ) != ASH_SCOPE_LOOKUP_FOUND) {
-        return NULL;
-    }
-    const struct ash_value* value = &binding.variable->value;
-    return value->kind == ASH_VALUE_INDEXED_ARRAY ?
-        ash_value_indexed_get(value, 0) : ash_value_get_scalar(value);
+    return ash_var_get_indexed(shell, name, length, 0u);
 }
 
 const char* ash_var_get(const struct ash_shell* shell, const char* name) {
@@ -161,7 +160,10 @@ const char* ash_var_get_indexed(const struct ash_shell* shell, const char* name,
     const struct ash_value* value = &binding.variable->value;
     if (value->kind == ASH_VALUE_INDEXED_ARRAY)
         return ash_value_indexed_get(value, index);
-    return index == 0 ? ash_value_get_scalar(value) : NULL;
+    if (index != 0u)
+        return NULL;
+    ash_var_refresh_pid(binding.variable);
+    return ash_value_get_scalar(value);
 }
 
 bool ash_var_exists(const struct ash_shell* shell, const char* name) {
@@ -188,15 +190,9 @@ bool ash_var_list_invariants(const struct ash_var* variables) {
     for (const struct ash_var* variable = variables;
          variable != NULL;
          variable = variable->next) {
-        if (variable->name == NULL ||
-            strlen(variable->name) != variable->name_length ||
-            !ash_is_valid_name_span(
-                variable->name,
-                variable->name_length
-            ) ||
-            !ash_var_attributes_valid(variable->attributes) ||
-            (variable->option_offset != 0u && strcmp(variable->name, "OPTIND") != 0) ||
-            !ash_value_invariants(&variable->value)) {
+        if (variable->name == NULL || strlen(variable->name) != variable->name_length || !ash_is_valid_name_span(variable->name, variable->name_length) ||
+            !ash_var_attributes_valid(variable->attributes) || (variable->process_id && (strcmp(variable->name, "BASHPID") != 0 || ash_value_get_scalar(&variable->value) == NULL)) ||
+            (variable->option_offset != 0u && strcmp(variable->name, "OPTIND") != 0) || !ash_value_invariants(&variable->value)) {
             return false;
         }
     }
@@ -250,8 +246,7 @@ static bool ash_var_publish_environment(struct ash_shell* shell, const char* nam
         name,
         name_length
     );
-    const char* scalar = var != NULL ?
-        ash_value_get_scalar(&var->value) : NULL;
+    const char* scalar = var != NULL ? ash_var_stored_scalar(var) : NULL;
     if (var == NULL ||
         (var->attributes & ASH_VAR_ATTR_EXPORT) == 0u ||
         scalar == NULL) {
@@ -285,6 +280,7 @@ void ash_var_defer_publication(struct ash_shell* shell, struct ash_var* variable
         }
     }
     ash_value_destroy(&variable->value);
+    variable->process_id = false;
     variable->attributes = 0u;
     variable->next = shell->pending_exports;
     shell->pending_exports = variable;
@@ -383,6 +379,8 @@ static bool ash_var_create_in_scope(struct ash_shell* shell, struct ash_scope* s
     return ash_vars_refresh_locale(shell);
 }
 
+static bool ash_var_change_attributes(struct ash_shell* shell, struct ash_var* var, uint32_t set, uint32_t clear);
+
 static bool ash_var_store(struct ash_shell* shell,
                           struct ash_scope* scope,
                           struct ash_var* var,
@@ -410,6 +408,11 @@ static bool ash_var_store(struct ash_shell* shell,
     }
     if (var == NULL) {
         return ash_var_create_in_scope(shell, scope, name, name_length, value, attributes);
+    }
+    if (var->process_id) {
+        /* Assignment is a no-op on this binding, not on a prefix shadow
+         * or a fresh scalar created after unset. Attribute writes still apply. */
+        return attributes == 0u || ash_var_change_attributes(shell, var, attributes, 0u);
     }
     struct ash_value candidate;
     if (!ash_value_init_scalar(&candidate, value)) {
@@ -595,41 +598,32 @@ bool ash_var_readonly(struct ash_shell* shell, const char* name, size_t length) 
     return ash_var_create_in_scope(shell, ash_scope_global(shell), name, length, NULL, ASH_VAR_ATTR_READONLY);
 }
 
-bool ash_var_update_attributes(
-    struct ash_shell* shell,
-    const char* name,
-    uint32_t set,
-    uint32_t clear
-) {
-    size_t name_length = strlen(name);
-    struct ash_var* var = ash_var_find_len(
-        shell,
-        name,
-        name_length,
-        NULL
-    );
-    if (var == NULL || (set & clear) != 0u ||
-        ((set | clear) & ~ASH_VAR_ATTR_ALL) != 0u) {
+static bool ash_var_change_attributes(struct ash_shell* shell, struct ash_var* var, uint32_t set, uint32_t clear) {
+    if (var == NULL || (set & clear) != 0u || ((set | clear) & ~ASH_VAR_ATTR_ALL) != 0u) {
         errno = EINVAL;
         return false;
     }
-    if ((var->attributes & clear & ASH_VAR_ATTR_READONLY) != 0u) {
+    if ((var->attributes & clear & ASH_VAR_ATTR_READONLY) != 0u)
         return ash_var_readonly_error(shell, var, ASH_WRITE_BUILTIN);
-    }
     uint32_t candidate = (var->attributes | set) & ~clear;
     if (!ash_var_attributes_valid(candidate)) {
         errno = EINVAL;
         return false;
     }
     uint32_t previous = var->attributes;
+    ash_var_refresh_pid(var);
     var->attributes = candidate;
-    if (!ash_var_publish_environment(shell, name, name_length)) {
+    if (!ash_var_publish_environment(shell, var->name, var->name_length)) {
         var->attributes = previous;
         assert(ash_scope_stack_invariants(shell));
         return false;
     }
     assert(ash_scope_stack_invariants(shell));
     return ash_vars_refresh_locale(shell);
+}
+
+bool ash_var_update_attributes(struct ash_shell* shell, const char* name, uint32_t set, uint32_t clear) {
+    return ash_var_change_attributes(shell, ash_var_find_len(shell, name, strlen(name), NULL), set, clear);
 }
 
 void ash_vars_visit_visible(
@@ -734,6 +728,23 @@ static bool ash_default_user_id(struct ash_shell* shell, const char* name, uid_t
     return ash_var_set_in_scope(shell, ash_scope_global(shell), name, strlen(name), value, ASH_VAR_ATTR_READONLY | ASH_VAR_ATTR_INTEGER, false);
 }
 
+static bool ash_init_bash_pid(struct ash_shell* shell) {
+    struct ash_scope* global = ash_scope_global(shell);
+    struct ash_var* var = ash_var_find_in_scope(global, "BASHPID", 7u);
+    if (var != NULL && var->process_id)
+        return true;
+    if (!ash_var_set_in_scope(shell, global, "BASHPID", 7u, NULL, ASH_VAR_ATTR_INTEGER, false))
+        return false;
+    var = ash_var_find_in_scope(global, "BASHPID", 7u);
+    /* Allocate once. Lookups, including in forked shells, never allocate. */
+    char* text = calloc(ASH_PID_TEXT_SIZE, 1u);
+    if (text == NULL)
+        return ash_vars_oom(shell);
+    var->value.data.scalar = text;
+    var->process_id = true;
+    return true;
+}
+
 bool ash_import_environment(struct ash_shell* shell) {
     for (char** envp = environ; envp != NULL && *envp != NULL; envp++) {
         const char* entry = *envp;
@@ -764,7 +775,7 @@ bool ash_import_environment(struct ash_shell* shell) {
         return false;
     }
 
-    if (ash_shell_policy_is_bash(&shell->policy) && (!ash_default_user_id(shell, "UID", getuid()) || !ash_default_user_id(shell, "EUID", geteuid()))) {
+    if (ash_shell_policy_is_bash(&shell->policy) && (!ash_default_user_id(shell, "UID", getuid()) || !ash_default_user_id(shell, "EUID", geteuid()) || !ash_init_bash_pid(shell))) {
         return false;
     }
     char parent[32];
