@@ -596,9 +596,86 @@ struct ash_bracket_atom {
     wint_t character;
     size_t literal_length;
     char notation;
+    bool named_symbol;
 };
 
-static struct ash_bracket_atom ash_pattern_bracket_atom(const char* text, const char* end) {
+/* Portable character names denote one byte, even where libc's fnmatch does
+ * not recognize the name. Leave unknown names to the locale implementation. */
+static const char* ash_pattern_symbol_byte(const char* name, size_t length) {
+    static const struct {
+        char name[sizeof("right-square-bracket")];
+        char byte;
+    } symbols[] = {
+        {"space", ' '},
+        {"tab", '\t'},
+        {"newline", '\n'},
+        {"vertical-tab", '\v'},
+        {"form-feed", '\f'},
+        {"carriage-return", '\r'},
+        {"alert", '\a'},
+        {"backspace", '\b'},
+        {"hyphen", '-'},
+        {"hyphen-minus", '-'},
+        {"minus", '-'},
+        {"dash", '-'},
+        {"exclamation-mark", '!'},
+        {"quotation-mark", '"'},
+        {"number-sign", '#'},
+        {"dollar-sign", '$'},
+        {"percent-sign", '%'},
+        {"ampersand", '&'},
+        {"apostrophe", '\''},
+        {"left-parenthesis", '('},
+        {"right-parenthesis", ')'},
+        {"asterisk", '*'},
+        {"plus-sign", '+'},
+        {"comma", ','},
+        {"period", '.'},
+        {"full-stop", '.'},
+        {"slash", '/'},
+        {"solidus", '/'},
+        {"colon", ':'},
+        {"semicolon", ';'},
+        {"less-than-sign", '<'},
+        {"equals-sign", '='},
+        {"greater-than-sign", '>'},
+        {"question-mark", '?'},
+        {"commercial-at", '@'},
+        {"left-square-bracket", '['},
+        {"backslash", '\\'},
+        {"reverse-solidus", '\\'},
+        {"right-square-bracket", ']'},
+        {"circumflex", '^'},
+        {"circumflex-accent", '^'},
+        {"underscore", '_'},
+        {"grave-accent", '`'},
+        {"left-brace", '{'},
+        {"left-curly-bracket", '{'},
+        {"vertical-line", '|'},
+        {"right-brace", '}'},
+        {"right-curly-bracket", '}'},
+        {"tilde", '~'},
+        {"zero", '0'},
+        {"one", '1'},
+        {"two", '2'},
+        {"three", '3'},
+        {"four", '4'},
+        {"five", '5'},
+        {"six", '6'},
+        {"seven", '7'},
+        {"eight", '8'},
+        {"nine", '9'},
+    };
+    if (length < sizeof(symbols[0].name)) {
+        for (size_t i = 0u; i < sizeof(symbols) / sizeof(symbols[0]); i++) {
+            if (symbols[i].name[length] == '\0' && memcmp(name, symbols[i].name, length) == 0)
+                return &symbols[i].byte;
+        }
+    }
+    return NULL;
+}
+
+static struct ash_bracket_atom ash_pattern_bracket_atom(const char* text, const char* end, bool bash_names) {
     if (*text == '\\' && text + 1u < end) {
         text++;
     }
@@ -623,13 +700,18 @@ static struct ash_bracket_atom ash_pattern_bracket_atom(const char* text, const 
                     atom.character = character;
                     atom.literal_length = width;
                 }
+                else if (bash_names && (atom.literal = ash_pattern_symbol_byte(text + 2u, (size_t)(close - text) - 4u)) != NULL) {
+                    atom.named_symbol = true;
+                    atom.literal_length = 1u;
+                    atom.character = (unsigned char)*atom.literal;
+                }
             }
             return atom;
         }
     }
     wint_t character;
     size_t width = ash_pattern_character(text, &character);
-    return (struct ash_bracket_atom){text + width, text, character != WEOF, character, width, '\0'};
+    return (struct ash_bracket_atom){text + width, text, character != WEOF, character, width, '\0', false};
 }
 
 static bool ash_pattern_range_literal(const struct ash_bracket_atom* atom) {
@@ -712,9 +794,9 @@ static enum ash_pattern_match_result ash_pattern_symbol_range(const struct ash_b
     return ash_pattern_classify(range, single, flags);
 }
 
-static enum ash_pattern_match_result ash_pattern_bracket(const struct ash_pattern_span* span, const char* single, wint_t character, bool fold, int flags) {
+static enum ash_pattern_match_result ash_pattern_bracket(const struct ash_pattern_span* span, const char* single, wint_t character, bool fold, int flags, bool bash_names) {
     if ((MB_CUR_MAX == 1u || (character != WEOF && ash_pattern_valid_span(span->text, span->length))) && strchr(span->text, '\\') == NULL && strstr(span->text, "[.") == NULL &&
-        strstr(span->text, "[=") == NULL) {
+        strstr(span->text, "[=") == NULL && (!bash_names || strstr(span->text, "[:ascii:]") == NULL)) {
         return ash_pattern_classify(span->text, single, flags);
     }
 
@@ -726,14 +808,18 @@ static enum ash_pattern_match_result ash_pattern_bracket(const struct ash_patter
     bool matched = false;
     while (cursor < end) {
         const char* start = cursor;
-        struct ash_bracket_atom left = ash_pattern_bracket_atom(cursor, end);
+        struct ash_bracket_atom left = ash_pattern_bracket_atom(cursor, end, bash_names);
         cursor = left.end;
+        if (bash_names && left.notation == ':' && cursor - start == 9 && memcmp(start, "[:ascii:]", 9u) == 0) {
+            matched |= character != WEOF && character <= 0x7fu;
+            continue;
+        }
         bool classify = left.valid && (left.literal == NULL || left.notation == '=');
         struct ash_bracket_atom right = {0};
         bool normalize_range = false;
         bool literal_range = false;
         if (cursor + 1u < end && *cursor == '-') {
-            right = ash_pattern_bracket_atom(cursor + 1u, end);
+            right = ash_pattern_bracket_atom(cursor + 1u, end, bash_names);
             cursor = right.end;
             classify = left.valid && right.valid;
             literal_range = classify && left.literal != NULL && right.literal != NULL && left.notation != '=' && right.notation != '=';
@@ -753,7 +839,12 @@ static enum ash_pattern_match_result ash_pattern_bracket(const struct ash_patter
         }
         if (classify && character != WEOF) {
             enum ash_pattern_match_result result;
-            if (literal_range && !normalize_range) {
+            if (right.end == NULL && left.notation == '=' && left.named_symbol) {
+                char equivalent[] = "[[=x=]]";
+                equivalent[3] = *left.literal;
+                result = ash_pattern_classify(equivalent, single, flags);
+            }
+            else if (literal_range && !normalize_range) {
                 result = ash_pattern_symbol_range(&left, &right, single, character, fold, flags);
             }
             else {
@@ -877,7 +968,7 @@ enum ash_pattern_match_result ash_pattern_match(
                         char single[MB_LEN_MAX + 1u];
                         memcpy(single, value, width);
                         single[width] = '\0';
-                        enum ash_pattern_match_result result = ash_pattern_bracket(&term->value.span, single, character, fold, flags);
+                        enum ash_pattern_match_result result = ash_pattern_bracket(&term->value.span, single, character, fold, flags, (pattern->options.flags & ASH_PATTERN_BASH_BRACKET_NAMES) != 0u);
                         if (result == ASH_PATTERN_MATCH_ERROR) {
                             return ASH_PATTERN_MATCH_ERROR;
                         }

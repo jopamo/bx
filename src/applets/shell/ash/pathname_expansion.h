@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 struct ash_pathname_matches {
     char** values;
@@ -22,10 +23,7 @@ enum ash_pathname_expansion_result {
  * empty so the expansion policy adapter can preserve the original field.
  */
 bool ash_pathname_pattern_may_expand(const char* pattern);
-enum ash_pathname_expansion_result ash_pathname_expand(
-    const char* pattern,
-    struct ash_pathname_matches* output
-);
+enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint32_t flags, struct ash_pathname_matches* output);
 void ash_pathname_matches_destroy(struct ash_pathname_matches* matches);
 
 #endif /* BX_APPLETS_SHELL_ASH_PATHNAME_EXPANSION_H */

@@ -17,6 +17,7 @@ struct ash_pathname_component {
 };
 
 struct ash_pathname_plan {
+    uint32_t pattern_flags;
     struct ash_pathname_component* components;
     size_t count;
     size_t capacity;
@@ -177,6 +178,7 @@ static int ash_pathname_plan_add_component(
         const struct ash_pattern_options options = {
             .purpose = ASH_PATTERN_PATHNAME_EXPANSION,
             .domain = ASH_PATTERN_PATHNAME,
+            .flags = plan->pattern_flags,
         };
         result = ash_pattern_compile(
             pattern,
@@ -252,11 +254,8 @@ static size_t ash_pathname_separator_width(const char* pattern, size_t remaining
     return remaining > 1u && pattern[0] == '\\' && pattern[1] == '/' ? 2u : 0u;
 }
 
-static int ash_pathname_plan_build(
-    const char* pattern,
-    struct ash_pathname_plan* plan
-) {
-    *plan = (struct ash_pathname_plan){0};
+static int ash_pathname_plan_build(const char* pattern, uint32_t flags, struct ash_pathname_plan* plan) {
+    *plan = (struct ash_pathname_plan){.pattern_flags = flags};
     size_t length = strlen(pattern);
     size_t position = 0u;
     while (position < length) {
@@ -674,10 +673,7 @@ static bool ash_pathname_sort(struct ash_pathname_matches* matches) {
     return true;
 }
 
-enum ash_pathname_expansion_result ash_pathname_expand(
-    const char* pattern,
-    struct ash_pathname_matches* output
-) {
+enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint32_t flags, struct ash_pathname_matches* output) {
     if (output == NULL) {
         errno = EINVAL;
         return ASH_PATHNAME_EXPANSION_ERROR;
@@ -689,7 +685,7 @@ enum ash_pathname_expansion_result ash_pathname_expand(
     }
 
     struct ash_pathname_plan plan;
-    if (ash_pathname_plan_build(pattern, &plan) != 0) {
+    if (ash_pathname_plan_build(pattern, flags, &plan) != 0) {
         return ASH_PATHNAME_EXPANSION_ERROR;
     }
     if (!plan.active) {
