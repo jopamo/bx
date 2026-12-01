@@ -5,6 +5,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Lexical eligibility belongs to a whole field, not a directory component.
+ * The backslash state carries across adjacent expansion spans. */
+struct ash_pathname_syntax {
+    bool escaped;
+    bool open_bracket;
+    bool candidate;
+};
+
+void ash_pathname_scan_span(struct ash_pathname_syntax* syntax, const char* pattern, size_t length, bool quoted_slashes);
+
 struct ash_pathname_matches {
     char** values;
     size_t count;
@@ -23,6 +33,8 @@ enum ash_pathname_expansion_result {
  * empty so the expansion policy adapter can preserve or remove the original field.
  */
 bool ash_pathname_pattern_may_expand(const char* pattern);
+/* With CHECK_LITERAL_CANDIDATES the caller has already classified the field,
+ * before dropping shell quotes on pathname separators. */
 enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint32_t flags, struct ash_pathname_matches* output);
 void ash_pathname_matches_destroy(struct ash_pathname_matches* matches);
 

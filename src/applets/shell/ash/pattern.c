@@ -332,9 +332,9 @@ static size_t ash_pattern_last_bracket_close(const char* input, size_t start, si
 }
 
 static bool ash_pattern_rejects_final_escape(const struct ash_pattern_options* options, const struct ash_pattern_sequence* sequence) {
-    if (options->domain != ASH_PATTERN_STRING || !(options->flags & ASH_PATTERN_BASH_TRAILING_ESCAPE))
+    if (!(options->flags & ASH_PATTERN_BASH_TRAILING_ESCAPE))
         return true;
-    /* In a Bash string pattern a final backslash matches itself. But after
+    /* In a Bash pattern a final backslash matches itself. But after
      * '*' and any following '?' wildcards, matching must resume at the
      * escaped character, which is absent here. */
     size_t i = sequence->count;

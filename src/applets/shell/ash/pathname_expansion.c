@@ -79,25 +79,25 @@ static bool ash_pathname_component_active(
     return false;
 }
 
-static bool ash_pathname_pattern_span_may_expand(
-    const char* pattern,
-    size_t length
-) {
-    bool open_bracket = false;
-    for (size_t i = 0u; i < length; i++) {
-        if (pattern[i] == '\\' && i + 1u < length) {
-            i++;
-            continue;
-        }
-        if (pattern[i] == '*' || pattern[i] == '?' || (open_bracket && pattern[i] == ']')) {
-            return true;
-        }
-        if (pattern[i] == '[')
-            open_bracket = true;
-        else if (pattern[i] == '/')
-            open_bracket = false;
+void ash_pathname_scan_span(struct ash_pathname_syntax* syntax, const char* pattern, size_t length, bool quoted_slashes) {
+    for (size_t i = 0u; i < length && !syntax->candidate; i++) {
+        if (syntax->escaped)
+            syntax->escaped = false;
+        else if (pattern[i] == '\\')
+            syntax->escaped = true;
+        else if (pattern[i] == '*' || pattern[i] == '?' || (syntax->open_bracket && pattern[i] == ']'))
+            syntax->candidate = true;
+        else if (pattern[i] == '[')
+            syntax->open_bracket = true;
+        else if (pattern[i] == '/' && !quoted_slashes)
+            syntax->open_bracket = false;
     }
-    return false;
+}
+
+static bool ash_pathname_pattern_span_may_expand(const char* pattern, size_t length) {
+    struct ash_pathname_syntax syntax = {0};
+    ash_pathname_scan_span(&syntax, pattern, length, false);
+    return syntax.candidate;
 }
 
 static bool ash_pathname_pattern_literal_append(
@@ -159,12 +159,8 @@ static int ash_pathname_plan_add_component(
     const char* pattern,
     size_t pattern_length
 ) {
-    if (!ash_pathname_pattern_span_may_expand(
-            pattern,
-            pattern_length
-        ) &&
-        plan->count != 0u &&
-        !plan->components[plan->count - 1u].active) {
+    bool candidate = ash_pathname_pattern_span_may_expand(pattern, pattern_length);
+    if (!candidate && plan->count != 0u && !plan->components[plan->count - 1u].active) {
         struct bx_text_buffer* literal =
             &plan->components[plan->count - 1u].literal;
         return ash_pathname_pattern_literal_append(literal, separator, separator_length) && ash_pathname_pattern_literal_append(literal, pattern, pattern_length) ? 0 : -1;
@@ -174,22 +170,17 @@ static int ash_pathname_plan_add_component(
         .separator = ash_pathname_pattern_literal_duplicate(separator, separator_length),
     };
     enum ash_pattern_compile_result result = ASH_PATTERN_COMPILE_OK;
-    if (component.separator != NULL &&
-        ash_pathname_pattern_span_may_expand(
-            pattern,
-            pattern_length
-        )) {
+    if (component.separator != NULL && candidate) {
         const struct ash_pattern_options options = {
             .purpose = ASH_PATTERN_PATHNAME_EXPANSION,
             .domain = ASH_PATTERN_PATHNAME,
             .flags = plan->pattern_flags,
         };
-        result = ash_pattern_compile(
-            pattern,
-            pattern_length,
-            &options,
-            &component.pattern
-        );
+        /* In a Bash wildcard component, a backslash from expansion before
+         * '/' is a final pattern byte. Literal directory prefixes instead
+         * dequote the separator as part of the path. */
+        bool final_escape = (plan->pattern_flags & ASH_PATTERN_BASH_TRAILING_ESCAPE) && pattern[pattern_length] == '\\';
+        result = ash_pattern_compile(pattern, pattern_length + (size_t)final_escape, &options, &component.pattern);
         if (result == ASH_PATTERN_COMPILE_OK) {
             component.active = ash_pathname_component_active(
                 &component.pattern
@@ -697,7 +688,7 @@ enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint
     }
     /* A bracket pair can select a Bash glob even when each compiled
      * component is literal, as in [] or a pair spanning a quoted slash. */
-    if (!plan.active && (!(flags & ASH_PATTERN_CHECK_LITERAL_CANDIDATES) || !ash_pathname_pattern_may_expand(pattern))) {
+    if (!plan.active && !(flags & ASH_PATTERN_CHECK_LITERAL_CANDIDATES)) {
         ash_pathname_plan_destroy(&plan);
         return ASH_PATHNAME_EXPANSION_NO_MATCH;
     }

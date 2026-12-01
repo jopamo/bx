@@ -504,11 +504,10 @@ static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buff
         char character = text[i];
         if (quoted &&
             (character == '\\' || character == '*' || character == '?' || character == '[' || character == ']' || character == '!' || character == '^' || character == '-' || character == '.' ||
-             character == '=' || character == ':' || (character == '/' && bash_pathname)) &&
-            (!*pending_escape || (bash_pathname && character != '/'))) {
+             character == '=' || character == ':') &&
+            (!*pending_escape || bash_pathname)) {
             /* Bash quotes pathname metacharacters independently of backslashes
-             * supplied by an expansion. Separators and string patterns can
-             * reuse the pending escape. */
+             * supplied by an expansion. String patterns can reuse the pending escape. */
             if (!ash_expansion_append_char(shell, output, '\\')) {
                 return false;
             }
@@ -2111,6 +2110,7 @@ static bool ash_expanded_fields_push(
 struct ash_split_candidate {
     struct bx_text_buffer value;
     struct bx_text_buffer pattern;
+    struct ash_pathname_syntax syntax;
     bool pattern_escape;
     bool present;
     enum { ASH_SPLIT_NONE, ASH_SPLIT_WHITE, ASH_SPLIT_NONWHITE } delimiter;
@@ -2119,12 +2119,14 @@ struct ash_split_candidate {
 static bool ash_split_candidate_emit(struct ash_shell* shell, struct ash_split_candidate* candidate, struct ash_expanded_fields* fields, struct ash_expanded_fields* patterns) {
     if (candidate->present || candidate->delimiter == ASH_SPLIT_NONWHITE) {
         if (!ash_expanded_fields_push_span(shell, fields, candidate->value.data != NULL ? candidate->value.data : "", candidate->value.length) ||
-            (patterns != NULL && !ash_expanded_fields_push_span(shell, patterns, candidate->pattern.data != NULL ? candidate->pattern.data : "", candidate->pattern.length))) {
+            (patterns != NULL &&
+             !ash_expanded_fields_push_span(shell, patterns, candidate->pattern.data != NULL ? candidate->pattern.data : "", candidate->syntax.candidate ? candidate->pattern.length : 0u))) {
             return false;
         }
     }
     bx_text_buffer_clear(&candidate->value);
     bx_text_buffer_clear(&candidate->pattern);
+    candidate->syntax = (struct ash_pathname_syntax){0};
     candidate->pattern_escape = false;
     candidate->present = false;
     candidate->delimiter = ASH_SPLIT_NONE;
@@ -2132,10 +2134,13 @@ static bool ash_split_candidate_emit(struct ash_shell* shell, struct ash_split_c
 }
 
 static bool ash_split_candidate_append(struct ash_shell* shell, struct ash_split_candidate* candidate, bool pattern, const char* text, size_t length, bool quoted) {
+    size_t start = candidate->pattern.length;
     if (!ash_expansion_append_span(shell, &candidate->value, text, length) ||
         (pattern && !ash_append_pattern_span(shell, &candidate->pattern, text, length, quoted, ASH_PATTERN_PATHNAME, &candidate->pattern_escape))) {
         return false;
     }
+    if (candidate->pattern.length > start)
+        ash_pathname_scan_span(&candidate->syntax, candidate->pattern.data + start, candidate->pattern.length - start, quoted && ash_shell_policy_is_bash(&shell->policy));
     candidate->present = true;
     return true;
 }
@@ -2278,7 +2283,8 @@ static bool ash_expand_pathnames(
     struct ash_expanded_fields expanded;
     ash_expanded_fields_init(&expanded);
     for (size_t i = 0u; i < fields->count; i++) {
-        if (!ash_pathname_pattern_may_expand(patterns->values[i])) {
+        /* An empty pattern marks a field with no unquoted glob syntax. */
+        if (patterns->values[i][0] == '\0') {
             if (!ash_expanded_fields_push(
                     shell,
                     &expanded,
