@@ -11,6 +11,7 @@
 
 enum ash_arithmetic_operator {
     ARITH_OPEN,
+    ARITH_COMMA,
     ARITH_ASSIGN,
     ARITH_ASSIGN_OR,
     ARITH_ASSIGN_XOR,
@@ -107,9 +108,11 @@ static bool ash_arithmetic_assignment(enum ash_arithmetic_operator operator) {
     return operator >= ARITH_ASSIGN && operator <= ARITH_ASSIGN_MOD;
 }
 
-static unsigned int ash_arithmetic_precedence(enum ash_arithmetic_operator operator) {
+static int ash_arithmetic_precedence(enum ash_arithmetic_operator operator) {
     switch (operator) {
         case ARITH_OPEN:
+            return -1;
+        case ARITH_COMMA:
             return 0u;
         case ARITH_ASSIGN:
         case ARITH_ASSIGN_OR:
@@ -242,6 +245,7 @@ static const char* ash_arithmetic_reduce(struct ash_shell* shell,
         };
         enum ash_arithmetic_operator operation = assignment && operator != ARITH_ASSIGN ? compound_operations[operator - ARITH_ASSIGN_OR] : operator;
         switch (operation) {
+            case ARITH_COMMA:
             case ARITH_ASSIGN:
                 value = right;
                 break;
@@ -456,6 +460,11 @@ static bool ash_arithmetic_binary(const char* expression, size_t length, size_t*
         {"|", ARITH_OR},           {"^", ARITH_XOR},          {"&", ARITH_AND},         {"<", ARITH_LT},          {">", ARITH_GT},          {"+", ARITH_ADD},
         {"-", ARITH_SUB},          {"*", ARITH_MUL},          {"/", ARITH_DIV},         {"%", ARITH_MOD},         {"=", ARITH_ASSIGN},
     };
+    if (bash && expression[*position] == ',') {
+        *operator = ARITH_COMMA;
+        (*position)++;
+        return true;
+    }
     if (bash && length - *position >= 2u && memcmp(expression + *position, "**", 2u) == 0) {
         *operator = ARITH_POWER;
         *position += 2u;
