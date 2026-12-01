@@ -16,6 +16,7 @@ enum ash_parser_result ash_parser_fail(
     const char* error
 );
 struct ash_token* ash_parser_peek(struct ash_parser* parser);
+struct ash_source_location ash_parser_token_site(const struct ash_parser* parser, const struct ash_token* token);
 enum ash_command_keyword {
     ASH_COMMAND_KEYWORD_NONE,
     ASH_COMMAND_KEYWORD_CONDITIONAL,

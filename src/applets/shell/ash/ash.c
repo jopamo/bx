@@ -3211,8 +3211,8 @@ static int ash_execute_ast_context(struct ash_shell* shell, const struct ash_ast
         return 0;
     }
     struct ash_source_location location = node->location;
-    if (node->kind == ASH_AST_SIMPLE && node->value.simple.first_word_end.line != 0u && ash_shell_policy_is_bash(&shell->policy))
-        location = node->value.simple.first_word_end;
+    if (node->kind == ASH_AST_SIMPLE && node->value.simple.bash_site.line != 0u && ash_shell_policy_is_bash(&shell->policy))
+        location = node->value.simple.bash_site;
     struct ash_execution_location_guard location_guard = {0};
     ash_execution_location_enter(shell, location, &location_guard);
     int status = 2;

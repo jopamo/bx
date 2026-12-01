@@ -427,7 +427,21 @@ bool ash_parser_extend_input(struct ash_parser* parser, const char* input, size_
     return true;
 }
 
-static bool ash_parser_push_alias(struct ash_parser* parser, struct ash_alias* alias, struct ash_source_location location) {
+/* The active lexer has consumed the lookahead token. Replacement newlines
+ * separate commands, but aren't new physical input lines. A bridge can also
+ * contain caller text; don't attribute that suffix to the alias. */
+struct ash_source_location ash_parser_token_site(const struct ash_parser* parser, const struct ash_token* token) {
+    if (parser->alias_frame_count != 0u) {
+        const struct ash_parser_alias_frame* frame = &parser->alias_frames[parser->alias_frame_count - 1u];
+        if (frame->lexer.offset <= frame->alias_length)
+            return frame->invocation_site;
+    }
+    else if (token->kind == ASH_TOKEN_WORD && parser->lexer.line > token->location.line)
+        return ash_lexer_current_location(&parser->lexer);
+    return token->location;
+}
+
+static bool ash_parser_push_alias(struct ash_parser* parser, struct ash_alias* alias, struct ash_source_location location, struct ash_source_location site) {
     size_t alias_length = ash_alias_value_length(alias);
     size_t tail_length = 0u;
     bool bridge_tail;
@@ -642,6 +656,7 @@ static bool ash_parser_push_alias(struct ash_parser* parser, struct ash_alias* a
         &parser->alias_frames[parser->alias_frame_count++];
     *frame = (struct ash_parser_alias_frame){
         .alias = alias,
+        .invocation_site = site,
         .continue_alias = continue_alias,
         .alias_active = true,
         .alias_length = alias_length,
@@ -709,10 +724,11 @@ bool ash_parser_prepare_alias(
         }
 
         struct ash_source_location location = token->location;
+        struct ash_source_location site = ash_parser_token_site(parser, token);
         ash_token_destroy(&parser->lookahead);
         parser->has_lookahead = false;
         parser->lookahead_alias_checked = false;
-        if (!ash_parser_push_alias(parser, alias, location)) {
+        if (!ash_parser_push_alias(parser, alias, location, site)) {
             return false;
         }
     }

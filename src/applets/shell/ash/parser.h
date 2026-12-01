@@ -25,6 +25,7 @@ struct ash_parser_alias_release {
 struct ash_parser_alias_frame {
     struct ash_lexer lexer;
     struct ash_alias* alias;
+    struct ash_source_location invocation_site;
     bool continue_alias;
     bool alias_active;
     size_t alias_length;

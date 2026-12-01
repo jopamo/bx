@@ -696,7 +696,7 @@ static bool ash_ast_clone_fill(struct ash_clone_work* work, struct ash_ast* copy
 
     switch (source->kind) {
         case ASH_AST_SIMPLE:
-            copy->value.simple.first_word_end = source->value.simple.first_word_end;
+            copy->value.simple.bash_site = source->value.simple.bash_site;
             for (size_t i = 0u; i < source->value.simple.count; i++) {
                 const struct ash_simple_item* item =
                     &source->value.simple.items[i];

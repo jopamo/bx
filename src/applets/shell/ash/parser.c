@@ -593,6 +593,8 @@ static struct ash_ast* ash_parse_simple(struct ash_parser* parser, const struct 
         return NULL;
     }
 
+    if (parser->alias_frame_count != 0u || parser->lexer.line != first->location.line)
+        node->value.simple.bash_site = ash_parser_token_site(parser, first);
     bool command_word_seen = false;
     while (true) {
         if (!ash_parser_prepare_alias(
@@ -656,8 +658,6 @@ static struct ash_ast* ash_parse_simple(struct ash_parser* parser, const struct 
             return NULL;
         }
         ash_token_destroy(&word_token);
-        if (node->value.simple.count == 1u && parser->alias_frame_count == 0u && parser->lexer.line > node->location.line)
-            node->value.simple.first_word_end = ash_lexer_current_location(&parser->lexer);
 
         token = ash_parser_peek(parser);
         if (node->value.simple.count == 1u && !assignment &&
