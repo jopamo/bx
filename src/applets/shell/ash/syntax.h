@@ -109,6 +109,8 @@ struct ash_word_part {
     enum ash_word_source word_source;
     bool here_document_strip_tabs;
     struct ash_operand_quotes operand_quotes;
+    /* This physical double-quoted segment also contains $@ or ${@}. */
+    bool shares_quoted_at;
     /* Outer double-quote escape context for backquotes or parameter operands. */
     bool backquote_escape_double_quote;
 };
@@ -126,6 +128,7 @@ void ash_word_destroy(struct ash_word* word);
 /* Deep clone: destination owns an independent word on success. */
 int ash_word_clone(struct ash_word* destination, const struct ash_word* source);
 bool ash_word_part_is_quoted(const struct ash_word_part* part);
+bool ash_word_part_is_parameter(const struct ash_word_part* part, char parameter);
 bool ash_word_part_is_expansion(const struct ash_word_part* part);
 /*
  * Add one semantic segment. Adjacent segments are never coalesced: expansion

@@ -2557,6 +2557,8 @@ static enum ash_lexer_result ash_lexer_scan_double_quote(struct ash_lexer* lexer
         }
         (void)ash_lexer_advance_logical(lexer);
     }
+    size_t first_part = word->count;
+    bool contains_at = false;
     bool produced_part = false;
 
     while (!ash_lexer_at_end(lexer)) {
@@ -2575,6 +2577,10 @@ static enum ash_lexer_result ash_lexer_scan_double_quote(struct ash_lexer* lexer
                     0u
                 ) != 0) {
                 return ash_lexer_fail(lexer, ASH_LEXER_ERROR, location, "out of memory");
+            }
+            if (contains_at && word->count - first_part > 1u) {
+                for (size_t i = first_part; i < word->count; i++)
+                    word->parts[i].shares_quoted_at = true;
             }
             (void)ash_lexer_advance(lexer);
             return ASH_LEXER_TOKEN;
@@ -2626,6 +2632,7 @@ static enum ash_lexer_result ash_lexer_scan_double_quote(struct ash_lexer* lexer
             if (result != ASH_LEXER_TOKEN) {
                 return result;
             }
+            contains_at |= delimited && ash_word_part_is_parameter(&word->parts[word->count - 1u], '@');
             produced_part = true;
             continue;
         }

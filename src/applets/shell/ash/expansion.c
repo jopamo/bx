@@ -1415,11 +1415,6 @@ bool ash_expand_positional_snapshot(struct ash_shell* shell, struct ash_position
     return ash_positional_frame_copy(output, ash_scope_positionals(shell)) || ash_expansion_oom(shell);
 }
 
-static bool ash_parameter_is(const struct ash_word_part* part, char parameter) {
-    return part->kind == ASH_WORD_PARAMETER && ((part->length == 2u && part->text[0] == '$' && part->text[1] == parameter) ||
-                                                (part->length == 4u && part->text[0] == '$' && part->text[1] == '{' && part->text[2] == parameter && part->text[3] == '}'));
-}
-
 /* Error words report fields, without pathname expansion. Keep source text
  * literal, but split an unquoted selected substitution, including its text. */
 static bool ash_operand_expand_part(struct ash_shell* shell,
@@ -1433,13 +1428,13 @@ static bool ash_operand_expand_part(struct ash_shell* shell,
     struct ash_operand_frame* owner = frame->capture_index == SIZE_MAX ? NULL : &frames->values[frame->capture_index];
     bool message = owner != NULL && owner->word_context == ASH_WORD_MESSAGE;
     bool quoted = ash_word_part_is_quoted(part);
-    bool at = message && ash_parameter_is(part, '@');
+    bool at = message && ash_word_part_is_parameter(part, '@');
     if (at && quoted) {
         const struct ash_positional_frame* args = ash_scope_positionals(shell);
         if (args == NULL || args->count == 0u)
             return true;
     }
-    if (message && !quoted && (at || ash_parameter_is(part, '*'))) {
+    if (message && !quoted && (at || ash_word_part_is_parameter(part, '*'))) {
         const char* ifs = ash_var_get(shell, "IFS");
         if (ifs != NULL && *ifs == '\0') {
             const struct ash_positional_frame* args = ash_scope_positionals(shell);
@@ -1463,7 +1458,7 @@ static bool ash_operand_expand_part(struct ash_shell* shell,
     }
     /* These scalar operands retain positional boundaries even with empty IFS.
      * Private patterns, error words and quoted $* have their own rules. */
-    if (preserve_star_members && !quoted && ash_parameter_is(part, '*') && (owner == NULL || owner->action == ASH_OPERAND_ASSIGN)) {
+    if (preserve_star_members && !quoted && ash_word_part_is_parameter(part, '*') && (owner == NULL || owner->action == ASH_OPERAND_ASSIGN)) {
         const char* ifs = ash_var_get(shell, "IFS");
         if (!ash_append_positionals_joined(shell, ifs != NULL && *ifs == '\0' ? " " : ifs, component))
             return false;
@@ -1758,14 +1753,14 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         bool appended = (result_value == NULL || ash_expansion_append_span(shell, result_value, component.data, component.length)) &&
                         (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex, &pattern_escape));
         if (document != NULL && appended) {
-            if (ash_parameter_is(part, '@'))
+            if (ash_word_part_is_parameter(part, '@'))
                 frame->document_at = true;
             if (result_value != NULL) {
                 size_t begin = result_value->length - component.length;
                 bool literal = frame->operand && part->kind == ASH_WORD_TEXT;
                 if (!frame->operand && part->kind == ASH_WORD_TEXT && part->quote != ASH_QUOTE_BACKSLASH)
                     appended = ash_document_mark_body(shell, document, &component, begin);
-                else if (literal || ash_parameter_is(part, '*')) {
+                else if (literal || ash_word_part_is_parameter(part, '*')) {
                     enum ash_document_origin origin = !literal ? ASH_DOCUMENT_STAR : part->quote == ASH_QUOTE_BACKSLASH ? ASH_DOCUMENT_OPERAND_ESCAPE : ASH_DOCUMENT_OPERAND_TEXT;
                     appended = ash_document_mark(shell, document, begin, result_value->length, origin);
                 }
@@ -2402,6 +2397,16 @@ static bool ash_part_requires_splitting(const struct ash_word_part* part) {
         ash_word_part_is_expansion(part);
 }
 
+/* In one pair of double quotes an empty scalar does not supply a separate
+ * field alongside an absent Bash $@. An adjacent quoted segment still can. */
+static bool ash_scalar_field_quoted(const struct ash_shell* shell, const struct ash_word_part* part, const struct bx_text_buffer* value) {
+    if (value->length == 0u && part->shares_quoted_at && ash_shell_policy_is_bash(&shell->policy)) {
+        const struct ash_positional_frame* args = ash_scope_positionals(shell);
+        return args != NULL && args->count != 0u;
+    }
+    return ash_word_part_is_quoted(part);
+}
+
 /* Only an enclosing quoted alternative can supply a field when a Bash
  * positional expansion has none of its own. */
 static bool ash_collect_empty_list(struct ash_shell* shell, const struct ash_operand_frame* frame, struct ash_expansion_components* components) {
@@ -2416,9 +2421,9 @@ static bool ash_positional_reaches_word(const struct ash_operand_frame* frame, b
 }
 
 static bool ash_positional_emits_fields(struct ash_shell* shell, struct ash_operand_frame* frame, const struct ash_word_part* part) {
-    if (ash_parameter_is(part, '@'))
+    if (ash_word_part_is_parameter(part, '@'))
         return true;
-    if (ash_word_part_is_quoted(part) || !ash_parameter_is(part, '*'))
+    if (ash_word_part_is_quoted(part) || !ash_word_part_is_parameter(part, '*'))
         return false;
     /* A Bash alternative splits the joined $* when there is an IFS join
      * character. Unset IFS uses space; empty IFS leaves positional boundaries. */
@@ -2671,7 +2676,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
                 component = selection.value;
                 selection.value = (struct bx_text_buffer){0};
                 collected = ash_operand_capture(shell, &frames, component.data, component.length, ash_word_part_is_quoted(part)) &&
-                            (frame->capture_index != SIZE_MAX || ash_expansion_components_push(shell, components, &component, !quoted, quoted, false));
+                            (frame->capture_index != SIZE_MAX || ash_expansion_components_push(shell, components, &component, !quoted, ash_scalar_field_quoted(shell, part, &component), false));
                 bx_text_buffer_destroy(&component);
             }
             ash_parameter_selection_destroy(&selection);
@@ -2691,7 +2696,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
              * particular, a nonwhite IFS separator can create an empty field.
              * Unset IFS joins with space even if a later part assigns IFS. */
             bool direct = bash_list && !quoted && !frame->operand;
-            bool at = ash_parameter_is(part, '@');
+            bool at = ash_word_part_is_parameter(part, '@');
             if (direct && (at || part->length == 2u) && components->split_mode == ASH_WORD_SPLIT_IFS)
                 components->split_mode = ASH_WORD_SPLIT_IFS_OR_SPACE;
             if (direct && (ifs == NULL || *ifs != '\0')) {
@@ -2729,7 +2734,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
         }
         bool split = ash_part_requires_splitting(part) || (frame->operand && !quoted && part->kind == ASH_WORD_TEXT);
         if (!ash_operand_expand_part(shell, &frames, part, false, false, &component, substitution_status) ||
-            (frame->capture_index == SIZE_MAX && !ash_expansion_components_push(shell, components, &component, split, quoted, false))) {
+            (frame->capture_index == SIZE_MAX && !ash_expansion_components_push(shell, components, &component, split, ash_scalar_field_quoted(shell, part, &component), false))) {
             goto fail;
         }
         bx_text_buffer_destroy(&component);
