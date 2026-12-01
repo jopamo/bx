@@ -42,6 +42,7 @@ struct ash_invocation {
     const char* script_path;
     uint32_t options;
     struct ash_shopt_state shopt;
+    bool expand_aliases_explicit; /* Interactive default is resolved after tty detection. */
     struct ash_startup_request startup;
     bool login_shell;
     bool force_interactive;

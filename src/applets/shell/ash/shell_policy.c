@@ -99,7 +99,7 @@ bool ash_shell_policy_is_bash(const struct ash_shell_policy* policy) {
         policy->personality == ASH_SHELL_PERSONALITY_BASH;
 }
 
-bool ash_shell_policy_expands_aliases(
+bool ash_shell_policy_expands_aliases_by_default(
     const struct ash_shell_policy* policy
 ) {
     return ash_shell_policy_valid(policy) &&

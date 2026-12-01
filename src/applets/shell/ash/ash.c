@@ -1301,7 +1301,7 @@ static int ash_run_input_builtin(struct ash_shell* shell, enum ash_builtin_kind 
 static int ash_describe_command(struct ash_shell* shell, const char* name, const struct ash_command_options* options) {
     bool verbose = options->query == ASH_COMMAND_QUERY_VERBOSE;
     const char* kind = NULL;
-    struct ash_alias* alias = ash_shell_policy_expands_aliases(&shell->policy) ? ash_alias_find(shell->aliases, name) : NULL;
+    struct ash_alias* alias = ash_alias_find(ash_shell_active_aliases(shell), name);
     if (ash_reserved_word_from_span(name, strlen(name)) != ASH_RESERVED_NONE) {
         kind = "a shell keyword";
     } else if (alias != NULL) {
@@ -3512,13 +3512,16 @@ static int ash_run_invocation(const struct ash_invocation* invocation, const str
     }
 
     struct ash_shell shell;
+    struct ash_shopt_state shopt = invocation->shopt;
+    if (ash_shell_policy_is_bash(&policy) && !invocation->expand_aliases_explicit && ash_shell_policy_expands_aliases_by_default(&policy))
+        shopt.enabled |= ASH_SHOPT_EXPAND_ALIASES;
     const struct ash_shell_context_config context_config = {
         .progname = progname,
         .argv0 = invocation->argv0,
         .positional_values = invocation->positional_values,
         .positional_count = invocation->positional_count,
         .options = invocation->options,
-        .shopt = invocation->shopt,
+        .shopt = shopt,
         .policy = policy,
         .interactive = interactive,
         .take_self_executable_fd = invocation->standalone_applets,

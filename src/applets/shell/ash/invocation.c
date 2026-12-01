@@ -56,7 +56,7 @@ bool ash_invocation_valid(const struct ash_invocation* invocation) {
         !ash_startup_request_valid(&invocation->startup) ||
         (ash_invocation_personality(invocation) !=
              ASH_SHELL_PERSONALITY_BASH &&
-         (invocation->startup.bashrc != ASH_BASHRC_DEFAULT ||
+         (invocation->expand_aliases_explicit || invocation->startup.bashrc != ASH_BASHRC_DEFAULT ||
           invocation->startup.profiles != ASH_PROFILES_DEFAULT))) {
         return false;
     }
@@ -372,6 +372,8 @@ bool ash_invocation_parse(
                         }
                     );
                 }
+                if (shopt == ASH_SHOPT_EXPAND_ALIASES)
+                    candidate.expand_aliases_explicit = true;
                 continue;
             }
             if (*option == 'o' &&

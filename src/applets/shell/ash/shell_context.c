@@ -100,9 +100,15 @@ static bool ash_parser_storage_invariants(const struct ash_parser* parser) {
     return true;
 }
 
+const struct ash_alias_table* ash_shell_active_aliases(const struct ash_shell* shell) {
+    if (ash_shell_policy_is_bash(&shell->policy) && !ash_shopt_enabled(&shell->shopt, ASH_SHOPT_EXPAND_ALIASES))
+        return NULL;
+    return shell->aliases;
+}
+
 static bool ash_parser_state_invariants(const struct ash_shell* shell) {
     const struct ash_parser* parser = shell->active_parser;
-    const struct ash_alias_table* expected_aliases = ash_shell_policy_expands_aliases(&shell->policy) ? shell->aliases : NULL;
+    const struct ash_alias_table* expected_aliases = ash_shell_active_aliases(shell);
     return ash_parser_storage_invariants(parser) &&
            (parser == NULL || (parser->aliases == expected_aliases && parser->lexer.options.lexical_locale == ash_locale_lexical(shell) &&
                                (shell->input_stack == NULL || (parser->lexer.source_name == shell->input_stack->name && parser->lexer.source_identity == shell->input_stack->identity))));
@@ -280,7 +286,7 @@ static struct ash_parser_config ash_shell_context_parser_config(const struct ash
     return (struct ash_parser_config){
         .extended_pipeline_negation = ash_shell_policy_is_bash(&shell->policy),
         .bash_command_keywords = ash_shell_policy_is_bash(&shell->policy),
-        .aliases = ash_shell_policy_expands_aliases(&shell->policy) ? shell->aliases : NULL,
+        .aliases = ash_shell_active_aliases(shell),
         .lexer = lexer,
     };
 }

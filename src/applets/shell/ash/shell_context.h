@@ -163,6 +163,7 @@ bool ash_shell_context_init(
     struct ash_shell* shell,
     const struct ash_shell_context_config* config
 );
+const struct ash_alias_table* ash_shell_active_aliases(const struct ash_shell* shell);
 bool ash_shell_context_invariants(const struct ash_shell* shell);
 void ash_shell_context_assert_invariants(const struct ash_shell* shell);
 struct ash_lexer_options ash_shell_expansion_lexer_options(const struct ash_shell* shell);
