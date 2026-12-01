@@ -345,19 +345,25 @@ static const char* ash_arithmetic_reduce(struct ash_shell* shell,
     return NULL;
 }
 
-static int ash_arithmetic_digit(unsigned char character) {
+static int ash_arithmetic_digit(unsigned char character, unsigned int base) {
     if (character >= '0' && character <= '9')
         return character - '0';
-    if (character >= 'a' && character <= 'f')
+    if (character >= 'a' && character <= 'z')
         return character - 'a' + 10;
-    if (character >= 'A' && character <= 'F')
-        return character - 'A' + 10;
+    if (character >= 'A' && character <= 'Z')
+        return character - 'A' + (base <= 36u ? 10 : 36);
+    if (character == '@')
+        return 62;
+    if (character == '_')
+        return 63;
     return -1;
 }
 
 static const char* ash_arithmetic_constant(const struct ash_shell_policy* policy, const char* expression, size_t length, size_t* position, unsigned long limit, bool evaluate, unsigned long* result) {
     size_t offset = *position;
     unsigned int base = expression[offset] == '0' ? 8u : 10u;
+    bool bash = ash_shell_policy_is_bash(policy) && !ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX);
+    bool explicit_base = false;
     if (length - offset >= 2u && expression[offset] == '0' && (expression[offset + 1u] == 'x' || expression[offset + 1u] == 'X')) {
         base = 16u;
         offset += 2u;
@@ -365,8 +371,27 @@ static const char* ash_arithmetic_constant(const struct ash_shell_policy* policy
     size_t start = offset;
     unsigned long value = 0u;
     while (offset < length) {
-        int digit = ash_arithmetic_digit((unsigned char)expression[offset]);
+        if (expression[offset] == '#' && bash) {
+            if (explicit_base || base != 10u || offset == start)
+                return "invalid integer constant";
+            /* Only decimal digits could reach this separator. Recover the
+             * radix even on skipped branches, where value is not accumulated. */
+            if (offset - start > 2u)
+                return "invalid arithmetic base";
+            base = (unsigned int)(expression[start] - '0');
+            if (offset - start == 2u)
+                base = base * 10u + (unsigned int)(expression[start + 1u] - '0');
+            if (base < 2u || base > 64u)
+                return "invalid arithmetic base";
+            explicit_base = true;
+            start = ++offset;
+            value = 0u;
+            continue;
+        }
+        int digit = ash_arithmetic_digit((unsigned char)expression[offset], base);
         if (digit < 0 || (unsigned int)digit >= base) {
+            if (explicit_base && digit >= 0)
+                return "value too great for base";
             break;
         }
         if (evaluate) {
@@ -380,7 +405,7 @@ static const char* ash_arithmetic_constant(const struct ash_shell_policy* policy
     if (offset == start) {
         return "invalid integer constant";
     }
-    if (!ash_shell_policy_is_bash(policy) || ash_shell_policy_has(policy, ASH_SHELL_POLICY_POSIX)) {
+    if (!bash) {
         bool unsigned_suffix = false;
         if (offset < length && (expression[offset] == 'u' || expression[offset] == 'U')) {
             unsigned_suffix = true;
