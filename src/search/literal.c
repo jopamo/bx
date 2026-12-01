@@ -22,7 +22,7 @@
 #include "literal_arm64_probe.h"
 #include "literal_scan.h"
 #include "literal_plan.h"
-#include "literal_x86_probe.h"
+#include "lib/x86_probe.h"
 #include "rg_text.h"
 
 typedef int (*bx_literal_find_fn)(const struct bx_literal_matcher *m,
@@ -284,9 +284,9 @@ static bx_literal_arm64_neon_confirm_lanes_fn
 
 static void bx_literal_backend_auto_init(void) {
 #if defined(__SSE2__)
-    const struct bx_literal_x86_probe *probe = bx_literal_x86_probe_get();
+    const struct bx_x86_probe *probe = bx_x86_probe_get();
 
-    if (bx_literal_x86_probe_has_avx2(probe)) {
+    if (bx_x86_probe_has_avx2(probe)) {
         bx_literal_runtime_has_avx2_state = true;
 #if BX_LITERAL_HAVE_AVX2_TARGET || defined(__AVX2__)
         bx_literal_backend_auto_state = BX_LITERAL_BACKEND_AVX2;

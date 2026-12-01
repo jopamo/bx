@@ -1,4 +1,4 @@
-#include "literal_x86_probe.h"
+#include "lib/x86_probe.h"
 
 #include <pthread.h>
 
@@ -6,11 +6,11 @@
 #include <cpuid.h>
 #endif
 
-static pthread_once_t bx_literal_x86_probe_once = PTHREAD_ONCE_INIT;
-static struct bx_literal_x86_probe bx_literal_x86_probe_state = {0};
+static pthread_once_t bx_x86_probe_once = PTHREAD_ONCE_INIT;
+static struct bx_x86_probe bx_x86_probe_state = {0};
 
 #if defined(__i386__) || defined(__x86_64__)
-static uint64_t bx_literal_x86_probe_read_xcr0(void) {
+static uint64_t bx_x86_probe_read_xcr0(void) {
     uint32_t eax = 0u;
     uint32_t edx = 0u;
 
@@ -21,7 +21,7 @@ static uint64_t bx_literal_x86_probe_read_xcr0(void) {
 }
 #endif
 
-static void bx_literal_x86_probe_init(void) {
+static void bx_x86_probe_init(void) {
 #if defined(__i386__) || defined(__x86_64__)
     unsigned int eax = 0u;
     unsigned int ebx = 0u;
@@ -29,29 +29,29 @@ static void bx_literal_x86_probe_init(void) {
     unsigned int edx = 0u;
     unsigned int max_basic_leaf = __get_cpuid_max(0u, NULL);
 
-    bx_literal_x86_probe_state.available = true;
-    bx_literal_x86_probe_state.max_basic_leaf = max_basic_leaf;
+    bx_x86_probe_state.available = true;
+    bx_x86_probe_state.max_basic_leaf = max_basic_leaf;
 
     if (max_basic_leaf >= 1u && __get_cpuid(1u, &eax, &ebx, &ecx, &edx)) {
-        bx_literal_x86_probe_state.leaf1_ecx = ecx;
-        bx_literal_x86_probe_state.leaf1_edx = edx;
+        bx_x86_probe_state.leaf1_ecx = ecx;
+        bx_x86_probe_state.leaf1_edx = edx;
         if ((ecx & (1u << 26)) != 0u && (ecx & (1u << 27)) != 0u)
-            bx_literal_x86_probe_state.xcr0 = bx_literal_x86_probe_read_xcr0();
+            bx_x86_probe_state.xcr0 = bx_x86_probe_read_xcr0();
     }
 
     if (max_basic_leaf >= 7u) {
         __cpuid_count(7u, 0u, eax, ebx, ecx, edx);
-        bx_literal_x86_probe_state.leaf7_ebx = ebx;
+        bx_x86_probe_state.leaf7_ebx = ebx;
     }
 #endif
 }
 
-const struct bx_literal_x86_probe *bx_literal_x86_probe_get(void) {
-    pthread_once(&bx_literal_x86_probe_once, bx_literal_x86_probe_init);
-    return &bx_literal_x86_probe_state;
+const struct bx_x86_probe *bx_x86_probe_get(void) {
+    pthread_once(&bx_x86_probe_once, bx_x86_probe_init);
+    return &bx_x86_probe_state;
 }
 
-bool bx_literal_x86_probe_has_avx2(const struct bx_literal_x86_probe *probe) {
+bool bx_x86_probe_has_avx2(const struct bx_x86_probe *probe) {
 #if defined(__i386__) || defined(__x86_64__)
     if (!probe || !probe->available || probe->max_basic_leaf < 7u)
         return false;
@@ -70,7 +70,7 @@ bool bx_literal_x86_probe_has_avx2(const struct bx_literal_x86_probe *probe) {
 #endif
 }
 
-bool bx_literal_x86_probe_has_avx512bw(const struct bx_literal_x86_probe *probe) {
+bool bx_x86_probe_has_avx512bw(const struct bx_x86_probe *probe) {
 #if defined(__i386__) || defined(__x86_64__)
     if (!probe || !probe->available || probe->max_basic_leaf < 7u)
         return false;

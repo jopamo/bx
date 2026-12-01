@@ -4,7 +4,7 @@
 #include "lib/arm64_features.h"
 #include "lib/byte_count_internal.h"
 
-#if !defined(BX_BYTE_COUNT_DISABLE_NEON) && defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+#if !defined(BX_BYTE_COUNT_DISABLE_SIMD) && defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
 #include <arm_neon.h>
 
 size_t bx_byte_count_arm64(const uint8_t* data, size_t len, uint8_t target, uint64_t* count) {
