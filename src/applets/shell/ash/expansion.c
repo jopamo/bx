@@ -779,7 +779,8 @@ static bool ash_parameter_reference_state(const struct ash_shell* shell, const c
     return value != NULL;
 }
 
-static bool ash_select_parameter_operand(struct ash_shell* shell, const struct ash_word_part* part, struct ash_parameter_selection* selection) {
+static bool ash_select_parameter_operand(struct ash_shell* shell, const struct ash_word_part** effective, struct ash_word_part* view, struct ash_parameter_selection* selection) {
+    const struct ash_word_part* part = *effective;
     *selection = (struct ash_parameter_selection){0};
     struct ash_parameter_reference reference;
     if (part->kind != ASH_WORD_PARAMETER || !ash_parameter_reference_parse(part->text, &reference) || reference.measure) {
@@ -814,7 +815,7 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
     }
     char parameter = part->text[reference.start];
     bool list = reference.special && (parameter == '@' || parameter == '*');
-    if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (colon || operator != '+' || !ash_shell_policy_is_bash(&shell->policy)))) {
+    if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (colon || (operator != '+' && operator != '-') || !ash_shell_policy_is_bash(&shell->policy)))) {
         return ash_expansion_bad_substitution(shell, part->text);
     }
     bool missing;
@@ -850,6 +851,13 @@ static bool ash_select_parameter_operand(struct ash_shell* shell, const struct a
     }
     if (operator == '+') {
         selection->kind = list && parameter == '@' ? ASH_PARAMETER_NO_FIELDS : ASH_PARAMETER_SELECTED_VALUE;
+        return true;
+    }
+    if (list) {
+        /* The set branch of ${@-word} or ${*-word} is the positional
+         * expansion itself. Leave joining or field emission to its caller. */
+        *view = (struct ash_word_part){.kind = ASH_WORD_PARAMETER, .quote = part->quote, .location = part->location, .text = parameter == '@' ? "$@" : "$*", .length = 2u};
+        *effective = view;
         return true;
     }
     selection->kind = ASH_PARAMETER_SELECTED_VALUE;
@@ -1655,7 +1663,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             continue;
         }
         struct ash_parameter_selection selection;
-        if (!ash_select_parameter_operand(shell, part, &selection)) {
+        if (!ash_select_parameter_operand(shell, &part, &suffix, &selection)) {
             goto fail;
         }
         if (selection.kind == ASH_PARAMETER_NO_FIELDS)
@@ -2567,7 +2575,7 @@ static bool ash_collect_components(struct ash_shell* shell, const struct ash_wor
             continue;
         }
         struct ash_parameter_selection selection;
-        if (!ash_select_parameter_operand(shell, part, &selection)) {
+        if (!ash_select_parameter_operand(shell, &part, &suffix, &selection)) {
             goto fail;
         }
         if (selection.kind == ASH_PARAMETER_NO_FIELDS) {
