@@ -323,13 +323,12 @@ static bool bx_cut_parse_options(int argc, char** argv, struct bx_cut_options* o
     return true;
 }
 
-static bool is_selected(size_t pos, struct bx_cut_options* options) {
-    for (size_t i = 0; i < options->num_ranges; i++) {
-        if (pos >= options->ranges[i].start && pos <= options->ranges[i].end) {
-            return !options->complement;
-        }
-    }
-    return options->complement;
+/* Positions increase within a record; merged ranges never need revisiting. */
+static bool bx_cut_selected(const struct bx_cut_options* options, size_t pos, size_t* range) {
+    while (*range < options->num_ranges && pos > options->ranges[*range].end)
+        (*range)++;
+    bool selected = *range < options->num_ranges && pos >= options->ranges[*range].start;
+    return selected != options->complement;
 }
 
 static bool bx_cut_write_error(struct bx_diag_ctx* diag) {
@@ -428,14 +427,23 @@ static bool bx_cut_line_chars(const char* line, size_t len, struct bx_cut_option
         }
         else if (!width)
             width = 1;
-        while (range < options->num_ranges && pos > options->ranges[range].end)
-            range++;
-        bool selected = range < options->num_ranges && pos >= options->ranges[range].start;
-        if (selected != options->complement && !bx_cut_write(writer, line + offset, width, diag))
+        if (bx_cut_selected(options, pos, &range) && !bx_cut_write(writer, line + offset, width, diag))
             return false;
         offset += width;
     }
     return bx_cut_write_record_delimiter(writer, options, diag);
+}
+
+/* Avoid a memchr call per short field, but bound the scalar prefix. */
+static const char* bx_cut_next_delimiter(const char* start, const char* end, char delimiter) {
+    for (size_t i = 0; i < 8; i++) {
+        if (start == end)
+            return NULL;
+        if (*start == delimiter)
+            return start;
+        start++;
+    }
+    return memchr(start, delimiter, (size_t)(end - start));
 }
 
 static bool cut_line(
@@ -456,20 +464,9 @@ static bool cut_line(
         return bx_cut_line_bytes(line, content_len, options, writer, diag);
     }
 
-    // Fields mode
-    size_t field_idx = 1;
-    bool first = true;
-    bool found_delimiter = false;
-
-    // First pass: check if delimiter exists
-    for (size_t i = 0; i < content_len; i++) {
-        if (line[i] == options->delimiter) {
-            found_delimiter = true;
-            break;
-        }
-    }
-
-    if (!found_delimiter) {
+    const char* end = line + content_len;
+    const char* delimiter = memchr(line, options->delimiter, content_len);
+    if (delimiter == NULL) {
         if (!options->only_delimited) {
             if (!bx_cut_write(writer, line, content_len, diag)) {
                 return false;
@@ -479,23 +476,22 @@ static bool cut_line(
         return true;
     }
 
-    char* start = line;
-    for (size_t i = 0; i <= content_len; i++) {
-        if (i == content_len || line[i] == options->delimiter) {
-            if (is_selected(field_idx, options)) {
-                if (!first) {
-                    if (!bx_line_writer_puts(writer, options->output_delimiter)) {
-                        return bx_cut_write_error(diag);
-                    }
-                }
-                if (!bx_cut_write(writer, start, (size_t)(&line[i] - start), diag)) {
-                    return false;
-                }
-                first = false;
-            }
-            start = &line[i + 1];
-            field_idx++;
+    size_t range = 0;
+    bool first = true;
+    const char* start = line;
+    for (size_t field = 1;; field++) {
+        const char* stop = delimiter != NULL ? delimiter : end;
+        if (bx_cut_selected(options, field, &range)) {
+            if (!first && !bx_line_writer_puts(writer, options->output_delimiter))
+                return bx_cut_write_error(diag);
+            if (!bx_cut_write(writer, start, (size_t)(stop - start), diag))
+                return false;
+            first = false;
         }
+        if (delimiter == NULL || (!options->complement && field == options->ranges[options->num_ranges - 1].end))
+            break;
+        start = delimiter + 1;
+        delimiter = bx_cut_next_delimiter(start, end, options->delimiter);
     }
     return bx_cut_write_record_delimiter(writer, options, diag);
 }
