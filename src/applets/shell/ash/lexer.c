@@ -425,21 +425,41 @@ static char ash_matched_peek_joined_at(const struct ash_lexer* lexer, size_t* po
     }
 }
 
+static bool ash_operator_start(char byte) {
+    switch (byte) {
+        case '\n':
+        case '&':
+        case '|':
+        case ';':
+        case '(':
+        case ')':
+        case '<':
+        case '>':
+            return true;
+        default:
+            return false;
+    }
+}
+
 static const struct ash_operator* ash_lexer_match_operator(const struct ash_lexer* lexer, bool backquote, size_t* end) {
+    size_t start = lexer->offset;
+    char first = ash_matched_peek_joined_at(lexer, &start, backquote);
+    if (!ash_operator_start(first))
+        return NULL;
     const struct ash_operator* longest = NULL;
     for (size_t i = 0u;
          i < sizeof(ash_operators) / sizeof(ash_operators[0]);
          i++) {
         const struct ash_operator* candidate = &ash_operators[i];
-        if ((lexer->options.flags & candidate->required_flags) != candidate->required_flags) {
+        if (candidate->text[0] != first || (lexer->options.flags & candidate->required_flags) != candidate->required_flags) {
             continue;
         }
         if (longest != NULL && candidate->length <= longest->length) {
             continue;
         }
         bool matches = true;
-        size_t position = lexer->offset;
-        for (size_t j = 0u; j < candidate->length; j++) {
+        size_t position = start + 1u;
+        for (size_t j = 1u; j < candidate->length; j++) {
             if (ash_matched_peek_joined_at(lexer, &position, backquote) != candidate->text[j]) {
                 matches = false;
                 break;
@@ -1157,7 +1177,7 @@ static int ash_word_append_matched_span(struct ash_word* word,
 
 static bool ash_matched_comment_separator(const struct ash_lexer* lexer, size_t distance) {
     char ch = ash_lexer_peek_logical(lexer, distance);
-    return ash_lexer_blank_width(lexer, distance) != 0u || ch == '\n' || strchr("&|;<>()", ch) != NULL;
+    return ash_lexer_blank_width(lexer, distance) != 0u || ch == '\0' || ash_operator_start(ch);
 }
 
 static enum ash_reserved_word ash_lexer_matched_reserved_word(const struct ash_lexer* lexer) {
