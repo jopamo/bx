@@ -795,8 +795,10 @@ static enum ash_pattern_match_result ash_pattern_symbol_range(const struct ash_b
 }
 
 static enum ash_pattern_match_result ash_pattern_bracket(const struct ash_pattern_span* span, const char* single, wint_t character, bool fold, int flags, bool bash_names) {
+    /* Bash tests each class as a member. An unknown name must not hide a
+     * later match or turn a negated bracket into an unconditional mismatch. */
     if ((MB_CUR_MAX == 1u || (character != WEOF && ash_pattern_valid_span(span->text, span->length))) && strchr(span->text, '\\') == NULL && strstr(span->text, "[.") == NULL &&
-        strstr(span->text, "[=") == NULL && (!bash_names || strstr(span->text, "[:ascii:]") == NULL)) {
+        strstr(span->text, "[=") == NULL && (!bash_names || strstr(span->text, "[:") == NULL)) {
         return ash_pattern_classify(span->text, single, flags);
     }
 
@@ -818,8 +820,13 @@ static enum ash_pattern_match_result ash_pattern_bracket(const struct ash_patter
         struct ash_bracket_atom right = {0};
         bool normalize_range = false;
         bool literal_range = false;
-        if (cursor + 1u < end && *cursor == '-') {
+        if (cursor + 1u < end && *cursor == '-' && !(bash_names && left.notation == ':')) {
             right = ash_pattern_bracket_atom(cursor + 1u, end, bash_names);
+            if (bash_names && right.notation == ':') {
+                /* A class can't end a range. Only an earlier positive match survives. */
+                free(member);
+                return matched && !negate ? ASH_PATTERN_MATCH : ASH_PATTERN_NO_MATCH;
+            }
             cursor = right.end;
             classify = left.valid && right.valid;
             literal_range = classify && left.literal != NULL && right.literal != NULL && left.notation != '=' && right.notation != '=';
@@ -839,7 +846,10 @@ static enum ash_pattern_match_result ash_pattern_bracket(const struct ash_patter
         }
         if (classify && character != WEOF) {
             enum ash_pattern_match_result result;
-            if (right.end == NULL && left.notation == '=' && left.named_symbol) {
+            if (left.notation == ':' && start == span->text + 1u && left.end == end) {
+                result = ash_pattern_classify(span->text, single, flags);
+            }
+            else if (right.end == NULL && left.notation == '=' && left.named_symbol) {
                 char equivalent[] = "[[=x=]]";
                 equivalent[3] = *left.literal;
                 result = ash_pattern_classify(equivalent, single, flags);
