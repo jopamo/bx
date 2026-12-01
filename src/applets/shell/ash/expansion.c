@@ -62,6 +62,8 @@ static uint32_t ash_expansion_pattern_flags(const struct ash_shell* shell, enum 
     uint32_t flags = ASH_PATTERN_BASH_BRACKET_NAMES | ASH_PATTERN_BASH_TRAILING_ESCAPE;
     if (domain == ASH_PATTERN_PATHNAME) {
         flags |= ASH_PATTERN_CHECK_LITERAL_CANDIDATES;
+        if (ash_shopt_enabled(&shell->shopt, ASH_SHOPT_NOCASEGLOB))
+            flags |= ASH_PATTERN_CASE_INSENSITIVE;
         if (ash_shopt_enabled(&shell->shopt, ASH_SHOPT_DOTGLOB))
             flags |= ASH_PATTERN_MATCH_DOTFILES;
         if (!ash_shopt_enabled(&shell->shopt, ASH_SHOPT_GLOBSKIPDOTS))
