@@ -1329,7 +1329,8 @@ static bool ash_matched_append_delimiter_span(const struct ash_lexer* lexer, con
             length = ash_backquote_decode(normalized.data, length, 0u, backquote->backquote_escape_double_quote);
         source = normalized.data;
     }
-    bool appended = part->kind == ASH_MATCH_ANSI_C_QUOTE ? ash_quote_append_dollar_single(delimiter, source, length) : bx_text_buffer_append_span(delimiter, source, length);
+    bool appended = part->kind == ASH_MATCH_ANSI_C_QUOTE ? ash_quote_append_dollar_single(delimiter, source, length, (lexer->options.flags & ASH_LEXER_BRACED_HEX_ESCAPE) != 0u)
+                                                         : bx_text_buffer_append_span(delimiter, source, length);
     bx_text_buffer_destroy(&normalized);
     return appended;
 }

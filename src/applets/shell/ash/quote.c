@@ -69,7 +69,7 @@ static bool ash_append_ansi_codepoint(struct bx_text_buffer* output, uint32_t va
     return bx_text_buffer_append_span(output, encoded, length);
 }
 
-bool ash_quote_append_dollar_single(struct bx_text_buffer* output, const char* text, size_t length) {
+bool ash_quote_append_dollar_single(struct bx_text_buffer* output, const char* text, size_t length, bool braced_hex) {
     for (size_t i = 0u; i < length; i++) {
         unsigned char character = (unsigned char)text[i];
         if (character != '\\' || i + 1u == length) {
@@ -141,25 +141,29 @@ bool ash_quote_append_dollar_single(struct bx_text_buffer* output, const char* t
                 }
                 break;
             case 'x': {
-                int value = 0;
-                size_t digits = 0u;
-                while (digits < 2u && i + 1u < length) {
+                bool braced = braced_hex && i + 1u < length && text[i + 1u] == '{';
+                if (braced)
+                    i++;
+                size_t start = i;
+                unsigned char value = 0u;
+                while (i + 1u < length && (braced || i - start < 2u)) {
                     int digit = ash_hex_value((unsigned char)text[i + 1u]);
                     if (digit < 0) {
                         break;
                     }
-                    value = value * 16 + digit;
+                    value = (unsigned char)(value * 16u + (unsigned int)digit);
                     i++;
-                    digits++;
                 }
-                if (digits == 0u) {
+                if (braced && i + 1u < length && text[i + 1u] == '}')
+                    i++;
+                if (!braced && i == start) {
                     if (!bx_text_buffer_append_char(output, '\\')) {
                         return false;
                     }
                     decoded = 'x';
                 }
                 else {
-                    decoded = (char)(unsigned char)value;
+                    decoded = (char)value;
                 }
                 break;
             }

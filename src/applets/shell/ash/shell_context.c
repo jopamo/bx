@@ -262,8 +262,13 @@ bool ash_shell_context_init(
 }
 
 struct ash_lexer_options ash_shell_expansion_lexer_options(const struct ash_shell* shell) {
-    return (struct ash_lexer_options){.lexical_locale = ash_locale_lexical(shell),
-                                      .flags = ash_shell_policy_is_bash(&shell->policy) && !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX) ? ASH_LEXER_BASH_EXPANSION_QUOTES : 0u};
+    uint32_t flags = 0u;
+    if (ash_shell_policy_is_bash(&shell->policy)) {
+        flags |= ASH_LEXER_BRACED_HEX_ESCAPE;
+        if (!ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_POSIX))
+            flags |= ASH_LEXER_BASH_EXPANSION_QUOTES;
+    }
+    return (struct ash_lexer_options){.lexical_locale = ash_locale_lexical(shell), .flags = flags};
 }
 
 static struct ash_parser_config ash_shell_context_parser_config(const struct ash_shell* shell) {

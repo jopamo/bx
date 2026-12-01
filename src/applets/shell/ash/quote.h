@@ -16,6 +16,6 @@ size_t ash_backquote_first_escape(const char* source, size_t length, bool double
 size_t ash_backquote_decode(char* source, size_t length, size_t first_escape, bool double_quote);
 
 /* NUL or a non-scalar Unicode escape discards this segment's remainder. */
-bool ash_quote_append_dollar_single(struct bx_text_buffer* output, const char* text, size_t length);
+bool ash_quote_append_dollar_single(struct bx_text_buffer* output, const char* text, size_t length, bool braced_hex);
 
 #endif /* BX_APPLETS_SHELL_ASH_QUOTE_H */

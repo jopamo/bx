@@ -474,7 +474,7 @@ static bool ash_expand_part(
     }
     if (part->kind == ASH_WORD_TEXT &&
         part->quote == ASH_QUOTE_DOLLAR_SINGLE) {
-        return ash_quote_append_dollar_single(output, part->text, part->length) || ash_expansion_oom(shell);
+        return ash_quote_append_dollar_single(output, part->text, part->length, ash_shell_policy_is_bash(&shell->policy)) || ash_expansion_oom(shell);
     }
     return ash_expansion_append_span(
         shell,

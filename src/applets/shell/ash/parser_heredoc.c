@@ -41,16 +41,14 @@ static bool ash_parser_reserve_here_documents(
     return true;
 }
 
-static struct ash_here_document* ash_parser_create_here_document(
-    const struct ash_redirection* redirection
-) {
+static struct ash_here_document* ash_parser_create_here_document(const struct ash_redirection* redirection, bool braced_hex) {
     const struct ash_word* target = &redirection->target.syntax;
     struct bx_text_buffer delimiter;
     bx_text_buffer_init(&delimiter);
     bool delimiter_quoted = false;
     for (size_t i = 0u; i < target->count; i++) {
         const struct ash_word_part* part = &target->parts[i];
-        bool appended = part->kind == ASH_WORD_TEXT && part->quote == ASH_QUOTE_DOLLAR_SINGLE ? ash_quote_append_dollar_single(&delimiter, part->text, part->length)
+        bool appended = part->kind == ASH_WORD_TEXT && part->quote == ASH_QUOTE_DOLLAR_SINGLE ? ash_quote_append_dollar_single(&delimiter, part->text, part->length, braced_hex)
                                                                                               : bx_text_buffer_append_span(&delimiter, part->text, part->length);
         if (!appended) {
             bx_text_buffer_destroy(&delimiter);
@@ -101,8 +99,7 @@ bool ash_parser_register_here_document(
         return false;
     }
 
-    struct ash_here_document* document =
-        ash_parser_create_here_document(redirection);
+    struct ash_here_document* document = ash_parser_create_here_document(redirection, (parser->lexer.options.flags & ASH_LEXER_BRACED_HEX_ESCAPE) != 0u);
     if (document == NULL ||
         !ash_parser_reserve_here_documents(parser)) {
         if (document != NULL) {
