@@ -749,7 +749,8 @@ bool ash_import_environment(struct ash_shell* shell) {
 
     if (unsetenv("IFS") != 0 ||
         !ash_var_set(shell, "IFS", " \t\n", false) ||
-        !ash_var_set(shell, "OPTIND", "1", false)) {
+        !ash_var_set(shell, "OPTIND", "1", false) ||
+        (ash_shell_policy_is_bash(&shell->policy) && !ash_var_set(shell, "OPTERR", "1", false))) {
         return false;
     }
 

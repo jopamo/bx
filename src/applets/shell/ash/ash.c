@@ -1440,6 +1440,14 @@ static int ash_builtin_command(struct ash_shell* shell, const struct ash_command
     return status;
 }
 
+static bool ash_getopts_reports_errors(const struct ash_shell* shell) {
+    if (!ash_shell_policy_is_bash(&shell->policy))
+        return true;
+    const char* opterr = ash_var_get(shell, "OPTERR");
+    /* Bash defaults an empty/unset value to on; otherwise it reads a decimal prefix. */
+    return opterr == NULL || *opterr == '\0' || strtol(opterr, NULL, 10) != 0;
+}
+
 static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command* command) {
     size_t first = 1u;
     if (command->word_count > first && strcmp(command->words[first], "--") == 0)
@@ -1498,7 +1506,7 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
                 bad[0] = option;
                 value = bad;
             }
-            else
+            else if (ash_getopts_reports_errors(shell))
                 ash_diag(shell, "getopts: illegal option -- %c", option);
         }
         else if (found[1] == ':') {
@@ -1519,7 +1527,7 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
                 bad[0] = option;
                 value = bad;
             }
-            else
+            else if (ash_getopts_reports_errors(shell))
                 ash_diag(shell, "getopts: option requires an argument -- %c", option);
         }
         else {
