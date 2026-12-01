@@ -864,6 +864,7 @@ struct bx_tar_extract_state {
     struct bx_inode_ledger directory_headers;
     struct bx_tar_pending_link* links;
     size_t link_count;
+    size_t link_capacity;
     size_t link_bytes;
     uint64_t sequence;
     size_t link_checks;
@@ -1450,10 +1451,32 @@ static bool bx_tar_extract_queue_link(struct bx_tar_extract_state* state, const 
         if (!oversized)
             bytes += slots + values;
     }
-    if (state->link_count >= 4096u || oversized || bytes > 16u * 1024u * 1024u - state->link_bytes) {
+    const size_t count_limit = 4096u;
+    if (state->link_count >= count_limit || oversized || bytes > limit - state->link_bytes) {
         bx_file_metadata_free(&link.restore.metadata);
         bx_diag(diag, "%s: unresolved hard-link limit exceeded (4096 links, 16 MiB)", path);
         return false;
+    }
+    size_t needed = state->link_count + 1u;
+    /* Spare array slots also consume the pending-byte budget. Trim them if
+     * a later metadata-heavy link needs that space, without rejecting it. */
+    size_t max_capacity = needed + (limit - state->link_bytes - bytes) / sizeof(link);
+    size_t capacity = state->link_capacity;
+    if (capacity < needed)
+        capacity = capacity ? capacity * 2u : 8u;
+    if (capacity > count_limit)
+        capacity = count_limit;
+    if (capacity > max_capacity)
+        capacity = max_capacity;
+    if (capacity != state->link_capacity) {
+        struct bx_tar_pending_link* links = realloc(state->links, capacity * sizeof(link));
+        if (!links) {
+            bx_diag(diag, "%s: cannot resize pending hard links: %s", path, strerror(errno));
+            bx_file_metadata_free(&link.restore.metadata);
+            return false;
+        }
+        state->links = links;
+        state->link_capacity = capacity;
     }
     link.path = xstrdup(path);
     link.target = xstrdup(target);
@@ -1465,7 +1488,6 @@ static bool bx_tar_extract_queue_link(struct bx_tar_extract_state* state, const 
     link.bytes = bytes;
     link.sequence = state->sequence;
     link.boundary_prefix = state->boundary_prefix;
-    state->links = xrealloc(state->links, (state->link_count + 1u) * sizeof(*state->links));
     state->links[state->link_count++] = link;
     state->link_bytes += bytes;
     return true;
