@@ -1459,11 +1459,12 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
     const char* spec = command->words[first++];
     const char* name = command->words[first++];
     size_t name_length = strlen(name);
-    if (!ash_is_valid_name_span(name, name_length)) {
+    bool valid_name = ash_is_valid_name_span(name, name_length);
+    if (!valid_name && !ash_shell_policy_is_bash(&shell->policy)) {
         ash_diag(shell, "getopts: invalid variable name '%s'", name);
         return 2;
     }
-    if (!ash_var_builtin_assignment_allowed(shell, name, name_length) ||
+    if ((valid_name && !ash_var_builtin_assignment_allowed(shell, name, name_length)) ||
         !ash_var_builtin_assignment_allowed(shell, "OPTIND", 6u) ||
         !ash_var_builtin_assignment_allowed(shell, "OPTARG", 6u))
         return 2;
@@ -1542,8 +1543,14 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
     char next[3u * sizeof(size_t) + 1u];
     snprintf(next, sizeof(next), "%zu", word + 1u);
     if (!ash_var_set_caller(shell, "OPTARG", value, false) ||
-        !ash_var_set_optind(shell, next, offset) ||
-        !ash_var_set_caller(shell, name, result, false))
+        !ash_var_set_optind(shell, next, offset))
+        return 2;
+    /* Bash consumes the option even if it cannot bind the result name. */
+    if (!valid_name) {
+        ash_diag(shell, "getopts: `%s': not a valid identifier", name);
+        return 1;
+    }
+    if (!ash_var_set_caller(shell, name, result, false))
         return 2;
     return status;
 }
