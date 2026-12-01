@@ -280,7 +280,7 @@ struct ash_lexer_options ash_shell_expansion_lexer_options(const struct ash_shel
 static struct ash_parser_config ash_shell_context_parser_config(const struct ash_shell* shell) {
     struct ash_lexer_options lexer = ash_shell_expansion_lexer_options(shell);
     if (ash_shell_policy_is_bash(&shell->policy))
-        lexer.flags |= ASH_LEXER_COMBINED_REDIRECTION | ASH_LEXER_STDERR_PIPE | ASH_LEXER_HERE_STRING | ASH_LEXER_PROCESS_SUBSTITUTION | ASH_LEXER_CASE_TEST_NEXT;
+        lexer.flags |= ASH_LEXER_COMBINED_REDIRECTION | ASH_LEXER_STDERR_PIPE | ASH_LEXER_HERE_STRING | ASH_LEXER_PROCESS_SUBSTITUTION | ASH_LEXER_CASE_TEST_NEXT | ASH_LEXER_BASH_MATCHED_EOF;
     if (ash_shopt_enabled(&shell->shopt, ASH_SHOPT_EXTGLOB))
         lexer.flags |= ASH_LEXER_EXTGLOB;
     return (struct ash_parser_config){

@@ -2093,13 +2093,12 @@ static enum ash_lexer_result ash_lexer_scan_matched(struct ash_lexer* lexer, str
     }
 
     if (stack.count != 0u) {
+        /* Only name the brace when the outer parameter itself is waiting.
+         * At EOF inside a nested construct its closing token may differ. */
+        const char* error =
+            root == ASH_MATCH_PARAMETER && stack.count == 1u && (lexer->options.flags & ASH_LEXER_BASH_MATCHED_EOF) ? "unexpected EOF while looking for matching `}'" : ash_matched_error(root);
         ash_matched_stack_destroy(&stack);
-        return ash_lexer_fail(
-            lexer,
-            ASH_LEXER_INCOMPLETE,
-            location,
-            ash_matched_error(root)
-        );
+        return ash_lexer_fail(lexer, ASH_LEXER_INCOMPLETE, location, error);
     }
     ash_matched_stack_destroy(&stack);
     /* A lookahead needs only the closing boundary, not an owned part. */
