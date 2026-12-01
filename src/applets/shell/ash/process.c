@@ -71,7 +71,7 @@ static bool ash_process_terminal(const struct ash_process* process) {
 
 static bool ash_child_invariants(const struct ash_child* child) {
     if (child == NULL || child->state < ASH_CHILD_PREPARED ||
-        child->state > ASH_CHILD_SIGNALED ||
+        child->state > ASH_CHILD_UNWAITABLE ||
         child->process_group < 0) {
         return false;
     }
@@ -87,6 +87,8 @@ static bool ash_child_invariants(const struct ash_child* child) {
             return child->pid > 0 && WIFEXITED(child->wait_status);
         case ASH_CHILD_SIGNALED:
             return child->pid > 0 && WIFSIGNALED(child->wait_status);
+        case ASH_CHILD_UNWAITABLE:
+            return child->pid > 0 && child->wait_status == 0;
     }
     return false;
 }
@@ -209,18 +211,20 @@ bool ash_jobs_invariants(const struct ash_shell* shell) {
     return true;
 }
 
-static bool ash_job_owned(const struct ash_job* job) {
+static struct ash_job** ash_job_owner_link(const struct ash_job* job) {
     if (job == NULL || job->owner == NULL) {
-        return false;
+        return NULL;
     }
-    for (const struct ash_job* current = job->owner->jobs;
-         current != NULL;
-         current = current->next) {
-        if (current == job) {
-            return true;
+    for (struct ash_job** link = &job->owner->jobs; *link != NULL; link = &(*link)->next) {
+        if (*link == job) {
+            return link;
         }
     }
-    return false;
+    return NULL;
+}
+
+static bool ash_job_owned(const struct ash_job* job) {
+    return ash_job_owner_link(job) != NULL;
 }
 
 static bool ash_pid_is_active(
@@ -532,12 +536,18 @@ static int ash_job_wait_process(struct ash_job* job, size_t process_index, ash_c
     if (ash_process_terminal(process)) {
         return 0;
     }
+    if (process->child.state == ASH_CHILD_UNWAITABLE) {
+        errno = ECHILD;
+        return -1;
+    }
     if (interrupt != NULL) {
         int number = 0;
         int result = interrupt(job->owner, process->child.pid, &number);
         if (result != 0) {
             if (result > 0)
                 *exit_status = 128 + number;
+            else if (errno == ECHILD)
+                goto no_child;
             return result;
         }
     }
@@ -546,6 +556,8 @@ static int ash_job_wait_process(struct ash_job* job, size_t process_index, ash_c
         if (errno == EINTR) {
             continue;
         }
+        if (errno == ECHILD)
+            goto no_child;
         return -1;
     }
     if (!ash_child_record_wait_status(job, process_index, wait_status)) {
@@ -553,6 +565,12 @@ static int ash_job_wait_process(struct ash_job* job, size_t process_index, ash_c
         return -1;
     }
     return 0;
+no_child:
+    process->child.state = ASH_CHILD_UNWAITABLE;
+    process->child.wait_status = 0;
+    ash_job_refresh_state(job);
+    errno = ECHILD;
+    return -1;
 }
 
 static int ash_job_wait_with_interrupt(struct ash_job* job, int* exit_status, ash_child_wait_interrupt interrupt) {
@@ -561,10 +579,19 @@ static int ash_job_wait_with_interrupt(struct ash_job* job, int* exit_status, as
         errno = EINVAL;
         return -1;
     }
+    bool missing_status = false;
     for (size_t i = 0u; i < job->process_count; i++) {
         int result = ash_job_wait_process(job, i, interrupt, exit_status);
+        if (result < 0 && errno == ECHILD && job->visibility == ASH_JOB_PUBLISHED) {
+            missing_status = true;
+            continue;
+        }
         if (result != 0)
             return result;
+    }
+    if (missing_status) {
+        errno = ECHILD;
+        return -1;
     }
     *exit_status = ash_child_exit_status(
         &job->processes[job->status_process].child
@@ -605,18 +632,19 @@ int ash_job_signal(const struct ash_job* job, int signal_number) {
     return result;
 }
 
-static void ash_job_unlink(struct ash_job* job) {
-    struct ash_job** link = &job->owner->jobs;
-    while (*link != NULL && *link != job) {
-        link = &(*link)->next;
-    }
-    if (*link == job) {
-        *link = job->next;
-    }
+static void ash_job_remove(struct ash_job** link) {
+    struct ash_job* job = *link;
+    struct ash_shell* owner = job->owner;
+    (void)owner;
+    *link = job->next;
+    free(job->processes);
+    free(job);
+    assert(ash_jobs_invariants(owner));
 }
 
 bool ash_job_release(struct ash_job* job) {
-    if (!ash_job_owned(job)) {
+    struct ash_job** link = ash_job_owner_link(job);
+    if (link == NULL) {
         return false;
     }
     for (size_t i = 0u; i < job->process_count; i++) {
@@ -626,21 +654,15 @@ bool ash_job_release(struct ash_job* job) {
             return false;
         }
     }
-    struct ash_shell* owner = job->owner;
-    (void)owner;
-    ash_job_unlink(job);
-    free(job->processes);
-    free(job);
-    assert(ash_jobs_invariants(owner));
+    ash_job_remove(link);
     return true;
 }
 
 void ash_job_abort(struct ash_job* job) {
-    if (!ash_job_owned(job)) {
+    struct ash_job** link = ash_job_owner_link(job);
+    if (link == NULL) {
         return;
     }
-    struct ash_shell* owner = job->owner;
-    (void)owner;
     /*
      * Abort is failure cleanup, not user-visible job termination. Use an
      * uncatchable signal so a stopped or signal-handling child cannot keep
@@ -665,10 +687,7 @@ void ash_job_abort(struct ash_job* job) {
             }
         }
     }
-    ash_job_unlink(job);
-    free(job->processes);
-    free(job);
-    assert(ash_jobs_invariants(owner));
+    ash_job_remove(link);
 }
 
 static struct ash_job* ash_jobs_find_pid(
@@ -692,6 +711,14 @@ static struct ash_job* ash_jobs_find_pid(
     return NULL;
 }
 
+static void ash_job_release_completed(struct ash_job* job) {
+    if (job->state == ASH_JOB_COMPLETED) {
+        int error = errno;
+        (void)ash_job_release(job);
+        errno = error;
+    }
+}
+
 int ash_jobs_wait_pid(struct ash_shell* shell, pid_t pid, int* exit_status, ash_child_wait_interrupt interrupt) {
     if (shell == NULL || pid <= 0 || exit_status == NULL) {
         errno = EINVAL;
@@ -708,16 +735,10 @@ int ash_jobs_wait_pid(struct ash_shell* shell, pid_t pid, int* exit_status, ash_
         return -1;
     }
     int result = ash_job_wait_process(job, process_index, interrupt, exit_status);
-    if (result != 0)
-        return result;
-    *exit_status = ash_child_exit_status(
-        &job->processes[process_index].child
-    );
-    ash_job_refresh_state(job);
-    if (job->state == ASH_JOB_COMPLETED) {
-        (void)ash_job_release(job);
-    }
-    return 0;
+    if (result == 0)
+        *exit_status = ash_child_exit_status(&job->processes[process_index].child);
+    ash_job_release_completed(job);
+    return result;
 }
 
 int ash_jobs_wait_all(struct ash_shell* shell, int* exit_status, ash_child_wait_interrupt interrupt) {
@@ -726,6 +747,7 @@ int ash_jobs_wait_all(struct ash_shell* shell, int* exit_status, ash_child_wait_
         return -1;
     }
     *exit_status = 0;
+    bool missing_status = false;
     while (true) {
         struct ash_job* job = shell->jobs;
         while (job != NULL &&
@@ -733,12 +755,20 @@ int ash_jobs_wait_all(struct ash_shell* shell, int* exit_status, ash_child_wait_
             job = job->next;
         }
         if (job == NULL) {
+            if (missing_status) {
+                errno = ECHILD;
+                return -1;
+            }
             return 0;
         }
         int result = ash_job_wait_with_interrupt(job, exit_status, interrupt);
+        if (result < 0 && errno == ECHILD && job->state == ASH_JOB_COMPLETED) {
+            missing_status = true;
+            result = 0; /* Drain the other published jobs before reporting it. */
+        }
+        ash_job_release_completed(job);
         if (result != 0)
             return result;
-        (void)ash_job_release(job);
     }
 }
 

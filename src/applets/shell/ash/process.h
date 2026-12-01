@@ -24,6 +24,8 @@ enum ash_child_state {
     ASH_CHILD_STOPPED,
     ASH_CHILD_EXITED,
     ASH_CHILD_SIGNALED,
+    /* ECHILD: no collected status and no authority to signal the PID. */
+    ASH_CHILD_UNWAITABLE,
 };
 
 /* Kernel-child identity and collected status, owned by one logical process. */
