@@ -20,7 +20,7 @@ enum ash_pathname_expansion_result {
 /*
  * Patterns use the shell pattern compiler's backslash-quoted representation.
  * On MATCH, output owns a locale-sorted path vector. NO_MATCH leaves output
- * empty so the expansion policy adapter can preserve the original field.
+ * empty so the expansion policy adapter can preserve or remove the original field.
  */
 bool ash_pathname_pattern_may_expand(const char* pattern);
 enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint32_t flags, struct ash_pathname_matches* output);

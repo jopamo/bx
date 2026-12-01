@@ -61,6 +61,7 @@ static uint32_t ash_expansion_pattern_flags(const struct ash_shell* shell, enum 
         return 0u;
     uint32_t flags = ASH_PATTERN_BASH_BRACKET_NAMES | ASH_PATTERN_BASH_TRAILING_ESCAPE;
     if (domain == ASH_PATTERN_PATHNAME) {
+        flags |= ASH_PATTERN_CHECK_LITERAL_CANDIDATES;
         if (ash_shopt_enabled(&shell->shopt, ASH_SHOPT_DOTGLOB))
             flags |= ASH_PATTERN_MATCH_DOTFILES;
         if (!ash_shopt_enabled(&shell->shopt, ASH_SHOPT_GLOBSKIPDOTS))
@@ -497,11 +498,11 @@ static bool ash_expand_part(
     );
 }
 
-static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buffer* output, const char* text, size_t length, bool quoted, bool* pending_escape) {
+static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buffer* output, const char* text, size_t length, bool quoted, enum ash_pattern_domain domain, bool* pending_escape) {
     for (size_t i = 0u; i < length; i++) {
         char character = text[i];
         if (quoted && (character == '\\' || character == '*' || character == '?' || character == '[' || character == ']' || character == '!' || character == '^' || character == '-' ||
-                       character == '.' || character == '=' || character == ':')) {
+                       character == '.' || character == '=' || character == ':' || (character == '/' && domain == ASH_PATTERN_PATHNAME && ash_shell_policy_is_bash(&shell->policy)))) {
             /* A pending pattern backslash already quotes this byte. */
             if (!*pending_escape && !ash_expansion_append_char(shell, output, '\\')) {
                 return false;
@@ -517,7 +518,7 @@ static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buff
 
 static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, bool regex, bool* pending_escape) {
     if (!regex)
-        return ash_append_pattern_span(shell, out, text, length, quoted, pending_escape);
+        return ash_append_pattern_span(shell, out, text, length, quoted, ASH_PATTERN_STRING, pending_escape);
     for (size_t i = 0; i < length; i++) {
         if (quoted && strchr("\\.^$[]()|*+?{}", text[i]) != NULL && !ash_expansion_append_char(shell, out, '\\'))
             return false;
@@ -1254,7 +1255,7 @@ static bool ash_operand_capture(struct ash_shell* shell, struct ash_operand_fram
     if (length == 0u)
         return true;
     if (owner->word_context == ASH_WORD_PATTERN) {
-        return ash_append_pattern_span(shell, &owner->capture, text, length, quoted, &owner->capture_escape);
+        return ash_append_pattern_span(shell, &owner->capture, text, length, quoted, ASH_PATTERN_STRING, &owner->capture_escape);
     }
     return ash_expansion_append_span(shell, &owner->capture, text, length);
 }
@@ -2125,7 +2126,8 @@ static bool ash_split_candidate_emit(struct ash_shell* shell, struct ash_split_c
 }
 
 static bool ash_split_candidate_append(struct ash_shell* shell, struct ash_split_candidate* candidate, bool pattern, const char* text, size_t length, bool quoted) {
-    if (!ash_expansion_append_span(shell, &candidate->value, text, length) || (pattern && !ash_append_pattern_span(shell, &candidate->pattern, text, length, quoted, &candidate->pattern_escape))) {
+    if (!ash_expansion_append_span(shell, &candidate->value, text, length) ||
+        (pattern && !ash_append_pattern_span(shell, &candidate->pattern, text, length, quoted, ASH_PATTERN_PATHNAME, &candidate->pattern_escape))) {
         return false;
     }
     candidate->present = true;
@@ -2266,6 +2268,7 @@ static bool ash_expand_pathnames(
         return false;
     }
 
+    bool nullglob = ash_shopt_enabled(&shell->shopt, ASH_SHOPT_NULLGLOB);
     struct ash_expanded_fields expanded;
     ash_expanded_fields_init(&expanded);
     for (size_t i = 0u; i < fields->count; i++) {
@@ -2293,11 +2296,7 @@ static bool ash_expand_pathnames(
             );
         }
         if (result == ASH_PATHNAME_EXPANSION_NO_MATCH) {
-            if (!ash_expanded_fields_push(
-                    shell,
-                    &expanded,
-                    fields->values[i]
-                )) {
+            if (!nullglob && !ash_expanded_fields_push(shell, &expanded, fields->values[i])) {
                 ash_expanded_fields_destroy(&expanded);
                 return false;
             }

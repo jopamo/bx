@@ -29,7 +29,8 @@ enum ash_pattern_flag {
     ASH_PATTERN_BASH_BRACKET_NAMES = 1u << 5,
     ASH_PATTERN_BASH_TRAILING_ESCAPE = 1u << 6,
     ASH_PATTERN_EXPLICIT_DOT_DIRS = 1u << 7,
-    ASH_PATTERN_FLAG_ALL = (1u << 8) - 1u,
+    ASH_PATTERN_CHECK_LITERAL_CANDIDATES = 1u << 8,
+    ASH_PATTERN_FLAG_ALL = (1u << 9) - 1u,
 };
 
 /*

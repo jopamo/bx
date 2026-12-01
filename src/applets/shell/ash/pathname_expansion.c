@@ -83,15 +83,19 @@ static bool ash_pathname_pattern_span_may_expand(
     const char* pattern,
     size_t length
 ) {
+    bool open_bracket = false;
     for (size_t i = 0u; i < length; i++) {
         if (pattern[i] == '\\' && i + 1u < length) {
             i++;
             continue;
         }
-        if (pattern[i] == '*' || pattern[i] == '?' ||
-            pattern[i] == '[') {
+        if (pattern[i] == '*' || pattern[i] == '?' || (open_bracket && pattern[i] == ']')) {
             return true;
         }
+        if (pattern[i] == '[')
+            open_bracket = true;
+        else if (pattern[i] == '/')
+            open_bracket = false;
     }
     return false;
 }
@@ -691,7 +695,9 @@ enum ash_pathname_expansion_result ash_pathname_expand(const char* pattern, uint
     if (ash_pathname_plan_build(pattern, flags, &plan) != 0) {
         return ASH_PATHNAME_EXPANSION_ERROR;
     }
-    if (!plan.active) {
+    /* A bracket pair can select a Bash glob even when each compiled
+     * component is literal, as in [] or a pair spanning a quoted slash. */
+    if (!plan.active && (!(flags & ASH_PATTERN_CHECK_LITERAL_CANDIDATES) || !ash_pathname_pattern_may_expand(pattern))) {
         ash_pathname_plan_destroy(&plan);
         return ASH_PATHNAME_EXPANSION_NO_MATCH;
     }
