@@ -848,8 +848,7 @@ static bool ash_select_parameter_operand(struct ash_shell* shell,
     }
     char parameter = part->text[reference.start];
     bool list = reference.special && (parameter == '@' || parameter == '*');
-    bool list_operator = operator == '+' || operator == '-';
-    if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (!ash_shell_policy_is_bash(&shell->policy) || !list_operator))) {
+    if (part->length == 0u || part->text[part->length - 1u] != '}' || (list && (!ash_shell_policy_is_bash(&shell->policy) || operator == '='))) {
         return ash_expansion_bad_substitution(shell, part->text);
     }
     bool missing;
@@ -898,8 +897,8 @@ static bool ash_select_parameter_operand(struct ash_shell* shell,
         return true;
     }
     if (list) {
-        /* The list branch of a positional default is the positional
-         * expansion itself. Leave joining or field emission to its caller. */
+        /* Substitute the list itself. Leave joining or field emission to
+         * the caller, including when an error operand was not needed. */
         *view = (struct ash_word_part){.kind = ASH_WORD_PARAMETER, .quote = part->quote, .location = part->location, .text = parameter == '@' ? "${@}" : "${*}", .length = 4u};
         *effective = view;
         return true;
