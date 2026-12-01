@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "lib/fetch/html.h"
+#include "lib/text_buffer.h"
 #include <ctype.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -94,40 +95,26 @@ static size_t skip_css_whitespace_and_comments(const char* css, size_t len, size
     return i;
 }
 
-static bool append_decoded_byte(char** buf, size_t* used, size_t* cap, unsigned char byte) {
-    if (!buf || !used || !cap)
-        return false;
-
-    if ((*used + 1) >= *cap) {
-        size_t next_cap = (*cap == 0) ? 32 : (*cap * 2);
-        char* grown = realloc(*buf, next_cap);
-        if (!grown)
-            return false;
-        *buf = grown;
-        *cap = next_cap;
-    }
-
-    (*buf)[(*used)++] = (char)byte;
-    return true;
-}
-
-static bool append_decoded_codepoint(char** buf, size_t* used, size_t* cap, unsigned int cp) {
+static bool append_decoded_codepoint(struct bx_text_buffer* url, unsigned int cp) {
+    char bytes[4];
+    size_t len;
     if (cp <= 0x7F) {
-        return append_decoded_byte(buf, used, cap, (unsigned char)cp);
+        return bx_text_buffer_append_char(url, (char)cp);
+    } else if (cp <= 0x7FF) {
+        bytes[0] = (char)(0xC0 | (cp >> 6));
+        len = 2;
+    } else if (cp <= 0xFFFF) {
+        bytes[0] = (char)(0xE0 | (cp >> 12));
+        len = 3;
+    } else {
+        bytes[0] = (char)(0xF0 | (cp >> 18));
+        len = 4;
     }
-    if (cp <= 0x7FF) {
-        return append_decoded_byte(buf, used, cap, (unsigned char)(0xC0 | (cp >> 6))) && append_decoded_byte(buf, used, cap, (unsigned char)(0x80 | (cp & 0x3F)));
+    for (size_t i = len - 1; i > 0; i--) {
+        bytes[i] = (char)(0x80 | (cp & 0x3F));
+        cp >>= 6;
     }
-    if (cp <= 0xFFFF) {
-        return append_decoded_byte(buf, used, cap, (unsigned char)(0xE0 | (cp >> 12))) && append_decoded_byte(buf, used, cap, (unsigned char)(0x80 | ((cp >> 6) & 0x3F))) &&
-               append_decoded_byte(buf, used, cap, (unsigned char)(0x80 | (cp & 0x3F)));
-    }
-    if (cp <= 0x10FFFF) {
-        return append_decoded_byte(buf, used, cap, (unsigned char)(0xF0 | (cp >> 18))) && append_decoded_byte(buf, used, cap, (unsigned char)(0x80 | ((cp >> 12) & 0x3F))) &&
-               append_decoded_byte(buf, used, cap, (unsigned char)(0x80 | ((cp >> 6) & 0x3F))) && append_decoded_byte(buf, used, cap, (unsigned char)(0x80 | (cp & 0x3F)));
-    }
-
-    return append_decoded_codepoint(buf, used, cap, 0xFFFD);
+    return bx_text_buffer_append_span(url, bytes, len);
 }
 
 static int hex_value(unsigned char c) {
@@ -140,17 +127,14 @@ static int hex_value(unsigned char c) {
     return -1;
 }
 
-static bool append_css_decoded_range(const char* start, size_t len, char** buf, size_t* used, size_t* cap) {
-    if (!start)
-        return false;
-
+static bool append_css_decoded_range(const char* start, size_t len, struct bx_text_buffer* url) {
     for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char)start[i];
-        if (c != '\\') {
-            if (!append_decoded_byte(buf, used, cap, c)) {
+        if (start[i] != '\\') {
+            const char* escape = memchr(start + i, '\\', len - i);
+            size_t end = escape ? (size_t)(escape - start) : len;
+            if (!bx_text_buffer_append_span(url, start + i, end - i))
                 return false;
-            }
-            continue;
+            i = end;
         }
 
         if ((i + 1) >= len) {
@@ -192,13 +176,13 @@ static bool append_css_decoded_range(const char* start, size_t len, char** buf, 
             if (codepoint == 0 || codepoint > 0x10FFFF) {
                 codepoint = 0xFFFD;
             }
-            if (!append_decoded_codepoint(buf, used, cap, codepoint)) {
+            if (!append_decoded_codepoint(url, codepoint)) {
                 return false;
             }
             continue;
         }
 
-        if (!append_decoded_byte(buf, used, cap, next)) {
+        if (!bx_text_buffer_append_char(url, (char)next)) {
             return false;
         }
     }
@@ -206,10 +190,14 @@ static bool append_css_decoded_range(const char* start, size_t len, char** buf, 
     return true;
 }
 
-static void emit_css_url(const char* start, size_t len, BxFetchLinkCallback cb, void* userdata) {
-    if (!start || !cb)
-        return;
+typedef struct {
+    BxFetchLinkCallback cb;
+    void* userdata;
+    struct bx_text_buffer url;
+    int error;
+} CssExtract;
 
+static void emit_css_url(const char* start, size_t len, CssExtract* state) {
     while (len > 0 && isspace((unsigned char)*start)) {
         start++;
         len--;
@@ -220,21 +208,12 @@ static void emit_css_url(const char* start, size_t len, BxFetchLinkCallback cb, 
     if (len == 0)
         return;
 
-    char* url = NULL;
-    size_t used = 0;
-    size_t cap = 0;
-    if (!append_css_decoded_range(start, len, &url, &used, &cap)) {
-        free(url);
+    bx_text_buffer_clear(&state->url);
+    if (!append_css_decoded_range(start, len, &state->url)) {
+        state->error = errno;
         return;
     }
-    if (!append_decoded_byte(&url, &used, &cap, '\0')) {
-        free(url);
-        return;
-    }
-    if (!url)
-        return;
-    cb(userdata, url);
-    free(url);
+    state->cb(state->userdata, state->url.data ? state->url.data : "");
 }
 
 static size_t scan_css_value_until(const char* css, size_t len, size_t i, char terminator, bool* found_terminator) {
@@ -263,7 +242,7 @@ static size_t scan_css_value_until(const char* css, size_t len, size_t i, char t
     return i;
 }
 
-static size_t parse_css_quoted_value(const char* css, size_t len, size_t i, char quote, BxFetchLinkCallback cb, void* userdata) {
+static size_t parse_css_quoted_value(const char* css, size_t len, size_t i, char quote, CssExtract* state) {
     size_t value_start = i;
     bool closed_quote = false;
     i = scan_css_value_until(css, len, i, quote, &closed_quote);
@@ -282,16 +261,16 @@ static size_t parse_css_quoted_value(const char* css, size_t len, size_t i, char
         i++;
     }
 
-    emit_css_url(css + value_start, value_end - value_start, cb, userdata);
+    emit_css_url(css + value_start, value_end - value_start, state);
     return i;
 }
 
-static size_t parse_css_unquoted_value(const char* css, size_t len, size_t i, BxFetchLinkCallback cb, void* userdata) {
+static size_t parse_css_unquoted_value(const char* css, size_t len, size_t i, CssExtract* state) {
     size_t value_start = i;
     bool found_closing_paren = false;
     i = scan_css_value_until(css, len, i, ')', &found_closing_paren);
 
-    emit_css_url(css + value_start, i - value_start, cb, userdata);
+    emit_css_url(css + value_start, i - value_start, state);
 
     if (found_closing_paren) {
         i++;
@@ -299,7 +278,7 @@ static size_t parse_css_unquoted_value(const char* css, size_t len, size_t i, Bx
     return i;
 }
 
-static size_t parse_css_url_function(const char* css, size_t len, size_t i, BxFetchLinkCallback cb, void* userdata) {
+static size_t parse_css_url_function(const char* css, size_t len, size_t i, CssExtract* state) {
     while (i < len && isspace((unsigned char)css[i])) {
         i++;
     }
@@ -308,13 +287,13 @@ static size_t parse_css_url_function(const char* css, size_t len, size_t i, BxFe
 
     if (css[i] == '\'' || css[i] == '"') {
         char quote = css[i];
-        return parse_css_quoted_value(css, len, i + 1, quote, cb, userdata);
+        return parse_css_quoted_value(css, len, i + 1, quote, state);
     }
 
-    return parse_css_unquoted_value(css, len, i, cb, userdata);
+    return parse_css_unquoted_value(css, len, i, state);
 }
 
-static size_t parse_css_import_rule(const char* css, size_t len, size_t i, BxFetchLinkCallback cb, void* userdata) {
+static size_t parse_css_import_rule(const char* css, size_t len, size_t i, CssExtract* state) {
     if (i >= len || css[i] != '@') {
         return i;
     }
@@ -333,7 +312,7 @@ static size_t parse_css_import_rule(const char* css, size_t len, size_t i, BxFet
         size_t value_start = j + 1;
         j = skip_css_quoted_string(css, len, j);
         if (j > value_start && j <= len && css[j - 1] == quote) {
-            emit_css_url(css + value_start, j - value_start - 1, cb, userdata);
+            emit_css_url(css + value_start, j - value_start - 1, state);
         }
     }
     else if (has_ascii_case_prefix(css, len, j, "url")) {
@@ -342,7 +321,7 @@ static size_t parse_css_import_rule(const char* css, size_t len, size_t i, BxFet
             k++;
         }
         if (k < len && css[k] == '(') {
-            j = parse_css_url_function(css, len, k + 1, cb, userdata);
+            j = parse_css_url_function(css, len, k + 1, state);
         }
     }
 
@@ -370,15 +349,16 @@ int bx_fetch_css_extract_links(const char* css_data, size_t len, BxFetchLinkCall
     if (!cb || !document_parser_input_valid(css_data, len))
         return -1;
 
+    CssExtract state = {.cb = cb, .userdata = userdata};
     size_t i = 0;
-    while (i < len) {
+    while (i < len && !state.error) {
         if (css_data[i] == '/' && (i + 1) < len && css_data[i + 1] == '*') {
             i = skip_css_comment(css_data, len, i);
             continue;
         }
 
         if (css_data[i] == '@') {
-            i = parse_css_import_rule(css_data, len, i, cb, userdata);
+            i = parse_css_import_rule(css_data, len, i, &state);
             continue;
         }
 
@@ -407,9 +387,14 @@ int bx_fetch_css_extract_links(const char* css_data, size_t len, BxFetchLinkCall
             continue;
         }
 
-        i = parse_css_url_function(css_data, len, j + 1, cb, userdata);
+        i = parse_css_url_function(css_data, len, j + 1, &state);
     }
 
+    bx_text_buffer_destroy(&state.url);
+    if (state.error) {
+        errno = state.error;
+        return -1;
+    }
     return 0;
 }
 
