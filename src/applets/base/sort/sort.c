@@ -73,7 +73,15 @@ typedef struct {
     size_t original_index;
 } sort_line_t;
 
+struct sort_text_chunk {
+    struct sort_text_chunk* next;
+    char data[];
+};
+
 typedef struct {
+    struct sort_text_chunk* chunks;
+    char* cursor;
+    size_t available;
     sort_line_t* items;
     size_t len;
     size_t cap;
@@ -202,6 +210,31 @@ static void sort_free_key_texts(char** key_texts, size_t key_count) {
     free(key_texts);
 }
 
+/* Record pointers must stay valid when the descriptor vector grows or sorts. */
+static char* sort_store_line(sort_line_vec_t* vec, const char* line) {
+    size_t size = strlen(line) + 1;
+    if (size > vec->available) {
+        enum { chunk_size = 16384 };
+        size_t capacity = size < chunk_size ? chunk_size : size;
+        if (capacity > SIZE_MAX - sizeof(struct sort_text_chunk))
+            return NULL;
+        struct sort_text_chunk* chunk = malloc(sizeof(*chunk) + capacity);
+        if (!chunk)
+            return NULL;
+        chunk->next = vec->chunks;
+        vec->chunks = chunk;
+        /* A long record gets its own chunk; keep the short-record tail usable. */
+        if (size >= chunk_size)
+            return memcpy(chunk->data, line, size);
+        vec->cursor = chunk->data;
+        vec->available = capacity;
+    }
+    char* text = memcpy(vec->cursor, line, size);
+    vec->cursor += size;
+    vec->available -= size;
+    return text;
+}
+
 static bool sort_line_vec_push(sort_line_vec_t* vec, char* text, char** key_texts, size_t original_index) {
     if (vec->len == vec->cap) {
         size_t new_cap = (vec->cap == 0) ? 1024u : vec->cap * 2u;
@@ -225,17 +258,16 @@ static bool sort_line_vec_push(sort_line_vec_t* vec, char* text, char** key_text
 }
 
 static void sort_line_vec_free(sort_line_vec_t* vec, size_t key_count) {
-    if (!vec->items) {
-        return;
+    while (vec->chunks) {
+        struct sort_text_chunk* next = vec->chunks->next;
+        free(vec->chunks);
+        vec->chunks = next;
     }
     for (size_t i = 0; i < vec->len; i++) {
-        free(vec->items[i].text);
         sort_free_key_texts(vec->items[i].key_texts, key_count);
     }
     free(vec->items);
-    vec->items = NULL;
-    vec->len = 0;
-    vec->cap = 0;
+    *vec = (sort_line_vec_t){0};
 }
 
 static bool sort_parse_positive_index(const char** text, size_t* value_out) {
@@ -1065,7 +1097,7 @@ static sort_stream_status_t sort_read_stream(FILE* stream, const char* source_la
             return SORT_STREAM_NOMEM;
         }
 
-        char* copy = strdup(line);
+        char* copy = sort_store_line(lines, line);
         if (!copy) {
             sort_report_memory_exhausted(progname);
             free(line);
@@ -1077,7 +1109,6 @@ static sort_stream_status_t sort_read_stream(FILE* stream, const char* source_la
             key_texts = sort_make_key_copies(opts, copy);
             if (!key_texts) {
                 sort_report_memory_exhausted(progname);
-                free(copy);
                 free(line);
                 return SORT_STREAM_NOMEM;
             }
@@ -1085,7 +1116,6 @@ static sort_stream_status_t sort_read_stream(FILE* stream, const char* source_la
 
         if (!sort_line_vec_push(lines, copy, key_texts, *next_index)) {
             sort_report_memory_exhausted(progname);
-            free(copy);
             sort_free_key_texts(key_texts, sort_cached_key_count(opts));
             free(line);
             return SORT_STREAM_NOMEM;
