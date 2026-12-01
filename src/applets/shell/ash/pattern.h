@@ -27,7 +27,8 @@ enum ash_pattern_flag {
     ASH_PATTERN_MATCH_DOTFILES = 1u << 3,
     ASH_PATTERN_ASCII_RANGES = 1u << 4,
     ASH_PATTERN_BASH_BRACKET_NAMES = 1u << 5,
-    ASH_PATTERN_FLAG_ALL = (1u << 6) - 1u,
+    ASH_PATTERN_BASH_TRAILING_ESCAPE = 1u << 6,
+    ASH_PATTERN_FLAG_ALL = (1u << 7) - 1u,
 };
 
 /*
@@ -116,11 +117,11 @@ struct ash_pattern {
     struct ash_pattern_options options;
     struct ash_pattern_sequence root;
     /*
-     * Owned expanded source retains diagnostics and trailing-escape spelling.
+     * Owned snapshot of the expanded source for diagnostics.
      * Matching traverses the compiled IR.
      */
     char* source;
-    size_t source_length;
+    bool unmatched_escape;
     uint32_t required_features;
 };
 

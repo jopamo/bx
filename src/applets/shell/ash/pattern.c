@@ -16,6 +16,7 @@ struct ash_pattern_compiler {
     size_t length;
     size_t position;
     size_t bracket_limit;
+    bool unmatched_escape;
     struct ash_pattern_options options;
     uint32_t required_features;
 };
@@ -332,6 +333,18 @@ static size_t ash_pattern_last_bracket_close(const char* input, size_t start, si
     return start;
 }
 
+static bool ash_pattern_rejects_final_escape(const struct ash_pattern_options* options, const struct ash_pattern_sequence* sequence) {
+    if (options->domain != ASH_PATTERN_STRING || !(options->flags & ASH_PATTERN_BASH_TRAILING_ESCAPE))
+        return true;
+    /* In a Bash string pattern a final backslash matches itself. But after
+     * '*' and any following '?' wildcards, matching must resume at the
+     * escaped character, which is absent here. */
+    size_t i = sequence->count;
+    while (i != 0u && sequence->terms[i - 1u].kind == ASH_PATTERN_ANY_CHARACTER)
+        i--;
+    return i != 0u && sequence->terms[i - 1u].kind == ASH_PATTERN_ANY_STRING;
+}
+
 static int ash_pattern_compile_sequence(
     struct ash_pattern_compiler* compiler,
     struct ash_pattern_sequence* sequence,
@@ -370,6 +383,9 @@ static int ash_pattern_compile_sequence(
         if (character == '\\') {
             if (compiler->position < compiler->length) {
                 character = compiler->input[compiler->position++];
+            }
+            else {
+                compiler->unmatched_escape = ash_pattern_rejects_final_escape(&compiler->options, sequence);
             }
             if (ash_pattern_append_literal(sequence, source_offset, character, &literal_capacity) != 0) {
                 return -1;
@@ -508,8 +524,8 @@ enum ash_pattern_compile_result ash_pattern_compile(
         memcpy(candidate.source, expanded_pattern, length);
     }
     candidate.source[length] = '\0';
-    candidate.source_length = length;
     candidate.required_features = compiler.required_features;
+    candidate.unmatched_escape = compiler.unmatched_escape;
     *pattern = candidate;
     return ASH_PATTERN_COMPILE_OK;
 }
@@ -931,13 +947,8 @@ enum ash_pattern_match_result ash_pattern_match(
     }
 #endif
 
-    size_t trailing = pattern->source_length;
-    while (trailing != 0u && pattern->source[trailing - 1u] == '\\') {
-        trailing--;
-    }
-    if ((pattern->source_length - trailing) % 2u != 0u) {
+    if (pattern->unmatched_escape)
         return ASH_PATTERN_NO_MATCH;
-    }
 
     const char* start = value;
     const char* retry = NULL;

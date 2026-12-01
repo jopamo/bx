@@ -57,7 +57,7 @@ static bool ash_expansion_bad_substitution(struct ash_shell* shell, const char* 
 }
 
 static uint32_t ash_expansion_pattern_flags(const struct ash_shell* shell) {
-    return ash_shell_policy_is_bash(&shell->policy) ? ASH_PATTERN_BASH_BRACKET_NAMES : 0u;
+    return ash_shell_policy_is_bash(&shell->policy) ? ASH_PATTERN_BASH_BRACKET_NAMES | ASH_PATTERN_BASH_TRAILING_ESCAPE : 0u;
 }
 
 static bool ash_pathname_expansion_enabled(
