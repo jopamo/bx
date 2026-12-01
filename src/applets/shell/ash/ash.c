@@ -1483,7 +1483,7 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
     }
     if ((valid_name && !ash_var_builtin_assignment_allowed(shell, name, name_length)) ||
         !ash_var_builtin_assignment_allowed(shell, "OPTIND", 6u) ||
-        !ash_var_builtin_assignment_allowed(shell, "OPTARG", 6u))
+        (!bash && !ash_var_builtin_assignment_allowed(shell, "OPTARG", 6u)))
         return 2;
 
     const struct ash_positional_frame* frame = ash_scope_positionals(shell);
@@ -1559,8 +1559,16 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
 
     char next[3u * sizeof(size_t) + 1u];
     snprintf(next, sizeof(next), "%zu", word + 1u);
-    if (!ash_var_set_caller(shell, "OPTARG", value, false) ||
-        !ash_var_set_optind(shell, next, offset))
+    if (bash && ash_var_has_attribute(shell, "OPTARG", ASH_VAR_ATTR_READONLY)) {
+        /* Reject the write, not the scan. Clearing an already-unset value
+         * needs no diagnostic and must not remove the readonly binding. */
+        bool clear = status != 0 || (result[0] == '?' && value == NULL);
+        if (!clear || ash_var_get(shell, "OPTARG") != NULL)
+            (void)ash_var_builtin_assignment_allowed(shell, "OPTARG", 6u);
+    }
+    else if (!ash_var_set_caller(shell, "OPTARG", value, false))
+        return 2;
+    if (!ash_var_set_optind(shell, next, offset))
         return 2;
     /* Bash consumes the option even if it cannot bind the result name. */
     if (!valid_name) {
