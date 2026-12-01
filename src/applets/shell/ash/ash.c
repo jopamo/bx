@@ -1481,7 +1481,7 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
         ash_diag(shell, "getopts: invalid variable name '%s'", name);
         return 2;
     }
-    if ((valid_name && !ash_var_builtin_assignment_allowed(shell, name, name_length)) ||
+    if ((!bash && !ash_var_builtin_assignment_allowed(shell, name, name_length)) ||
         !ash_var_builtin_assignment_allowed(shell, "OPTIND", 6u) ||
         (!bash && !ash_var_builtin_assignment_allowed(shell, "OPTARG", 6u)))
         return 2;
@@ -1575,6 +1575,8 @@ static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command
         ash_diag(shell, "getopts: `%s': not a valid identifier", name);
         return 1;
     }
+    if (bash && !ash_var_builtin_assignment_allowed(shell, name, name_length))
+        return status == 0 ? 2 : status; /* End-of-options still returns 1. */
     if (!ash_var_set_caller(shell, name, result, false))
         return 2;
     return status;
