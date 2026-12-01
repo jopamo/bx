@@ -724,6 +724,16 @@ static bool ash_pwd_inherited_spelling_valid(const char* path) {
     return true;
 }
 
+static bool ash_default_user_id(struct ash_shell* shell, const char* name, uid_t id) {
+    /* Bash keeps an imported variable, including its attributes. These are
+     * shell defaults after credential setup, not inputs to privilege policy. */
+    if (ash_var_exists(shell, name))
+        return true;
+    char value[sizeof(uid_t) * CHAR_BIT + 1u];
+    snprintf(value, sizeof(value), "%" PRIuMAX, (uintmax_t)id);
+    return ash_var_set_in_scope(shell, ash_scope_global(shell), name, strlen(name), value, ASH_VAR_ATTR_READONLY | ASH_VAR_ATTR_INTEGER, false);
+}
+
 bool ash_import_environment(struct ash_shell* shell) {
     for (char** envp = environ; envp != NULL && *envp != NULL; envp++) {
         const char* entry = *envp;
@@ -754,6 +764,9 @@ bool ash_import_environment(struct ash_shell* shell) {
         return false;
     }
 
+    if (ash_shell_policy_is_bash(&shell->policy) && (!ash_default_user_id(shell, "UID", getuid()) || !ash_default_user_id(shell, "EUID", geteuid()))) {
+        return false;
+    }
     char parent[32];
     snprintf(parent, sizeof(parent), "%" PRIdMAX, (intmax_t)getppid());
     if (!ash_var_set(shell, "PPID", parent, false) ||
