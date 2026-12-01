@@ -1448,19 +1448,33 @@ static bool ash_getopts_reports_errors(const struct ash_shell* shell) {
     return opterr == NULL || *opterr == '\0' || strtol(opterr, NULL, 10) != 0;
 }
 
+static int ash_getopts_usage(const struct ash_shell* shell) {
+    if (ash_shell_policy_is_bash(&shell->policy))
+        fputs("getopts: usage: getopts optstring name [arg ...]\n", stderr);
+    else
+        ash_diag(shell, "usage: getopts OPTSTRING NAME [ARG ...]");
+    return 2;
+}
+
 static int ash_builtin_getopts(struct ash_shell* shell, const struct ash_command* command) {
     size_t first = 1u;
-    if (command->word_count > first && strcmp(command->words[first], "--") == 0)
-        first++;
-    if (command->word_count - first < 2u) {
-        ash_diag(shell, "usage: getopts OPTSTRING NAME [ARG ...]");
-        return 2;
+    bool bash = ash_shell_policy_is_bash(&shell->policy);
+    if (command->word_count > first) {
+        const char* argument = command->words[first];
+        if (strcmp(argument, "--") == 0)
+            first++;
+        else if (bash && argument[0] == '-' && argument[1] != '\0') {
+            ash_diag(shell, "getopts: -%c: invalid option", argument[1]);
+            return ash_getopts_usage(shell);
+        }
     }
+    if (command->word_count - first < 2u)
+        return ash_getopts_usage(shell);
     const char* spec = command->words[first++];
     const char* name = command->words[first++];
     size_t name_length = strlen(name);
     bool valid_name = ash_is_valid_name_span(name, name_length);
-    if (!valid_name && !ash_shell_policy_is_bash(&shell->policy)) {
+    if (!valid_name && !bash) {
         ash_diag(shell, "getopts: invalid variable name '%s'", name);
         return 2;
     }
