@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "dev_counters.h"
+#include "lib/byte_count.h"
 #include "literal.h"
 #include "record_stream.h"
 #include "scanner.h"
@@ -66,15 +67,19 @@ static size_t bx_search_scanner_count_delimiters(const unsigned char *buf,
                                                  size_t len,
                                                  unsigned char delimiter) {
     size_t count = 0u;
-    const unsigned char *cursor = buf;
-    const unsigned char *end = buf + len;
-
-    while (cursor < end) {
-        const unsigned char *hit = memchr(cursor, delimiter, (size_t)(end - cursor));
+    while (len > 0u) {
+        const unsigned char *hit = memchr(buf, delimiter, len);
         if (!hit)
             break;
+        size_t consumed = (size_t)(hit - buf) + 1u;
         count++;
-        cursor = hit + 1u;
+        len -= consumed;
+        buf = hit + 1u;
+        /* Count a dense run in bulk; keep skipping long records with memchr. */
+        if (consumed <= 128u && len >= 256u) {
+            count += (size_t)bx_byte_count(buf, len, delimiter);
+            break;
+        }
     }
     bx_search_dev_counters_note_lines_counted(count);
     return count;
