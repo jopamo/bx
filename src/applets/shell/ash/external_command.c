@@ -1,5 +1,6 @@
 #include <errno.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "applets/shell/ash/command_cache.h"
@@ -7,6 +8,7 @@
 #include "applets/shell/ash/diagnostic.h"
 #include "applets/shell/ash/external_command.h"
 #include "applets/shell/ash/scope.h"
+#include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/variables.h"
 #include "lib/child_runner.h"
 
@@ -124,6 +126,13 @@ int ash_external_command_exec_exact(
     char** argv
 ) {
     int error = bx_child_exec_file_argv_exact(executable, argv);
+    /* Linux also returns EACCES for directories. Refine the diagnostic only
+     * after exec fails: this stat never authorizes or retries execution. */
+    if (error == EACCES && ash_shell_policy_is_bash(&shell->policy)) {
+        struct stat st;
+        if (stat(executable, &st) == 0 && S_ISDIR(st.st_mode))
+            error = EISDIR;
+    }
     struct ash_command_resolution failure =
         ash_command_resolution_not_found(command_name, error);
     ash_exec_error(
