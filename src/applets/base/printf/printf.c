@@ -1081,6 +1081,10 @@ static bool bx_printf_decode_b_argument(const char* text, struct bx_printf_byte_
         unsigned char escaped[8];
         size_t escaped_len = 0;
         bool stop = false;
+        /* In a %b operand, \0NNN's leading zero introduces the octal
+         * digits. In the format itself it counts as one of the digits. */
+        if (*p == '0' && p[1] >= '0' && p[1] <= '7')
+            p++;
         if (!bx_printf_decode_escape(&p, true, escaped, &escaped_len, &stop, diag)) {
             return false;
         }
