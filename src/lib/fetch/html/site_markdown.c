@@ -1,5 +1,6 @@
 #include "lib/fetch/html/site_markdown.h"
 
+#include <ctype.h>
 #include <string.h>
 #include <strings.h>
 
@@ -38,85 +39,13 @@ BxFetchMarkdownSite bx_fetch_markdown_site_for_url(const char* base_url) {
  * Site-specific presentation chrome is bx policy. Keep this separate from
  * the parser's generic element and attribute representation.
  */
-#include <ctype.h>
 
-static bool span_equals(lxa_span_t value, const char* expected) {
-    size_t length = strlen(expected);
-    return value.data && value.length == length && memcmp(value.data, expected, length) == 0;
+static bool equals(const unsigned char* value, size_t length, const char* word) {
+    return length == strlen(word) && memcmp(value, word, length) == 0;
 }
 
-static lxa_status_t attribute(lxa_dom_nodes_t* nodes, lxa_dom_ref_t element,
-                              const char* name, lxa_span_t* value) {
-    lxa_dom_ref_t attr;
-    lxa_span_t key;
-    lxa_span_t lookup = {(const uint8_t*)name, strlen(name)};
-    *value = (lxa_span_t){0};
-    lxa_status_t status = lxa_dom_nodes_find_attribute(nodes, element, lookup, &attr);
-    if (status != LXA_OK || !attr.handle)
-        return status;
-    return lxa_dom_nodes_attribute_read(nodes, attr, &key, value);
-}
-
-static lxa_status_t element_has_class(lxa_dom_nodes_t* nodes, lxa_dom_ref_t element,
-                                      const char* expected, bool* found) {
-    lxa_span_t classes;
-    lxa_status_t status = attribute(nodes, element, "class", &classes);
-    if (status != LXA_OK)
-        return status;
-    size_t expected_length = strlen(expected);
-    *found = false;
-    for (size_t position = 0; position < classes.length;) {
-        while (position < classes.length && isspace((unsigned char)classes.data[position]))
-            position++;
-        size_t end = position;
-        while (end < classes.length && !isspace((unsigned char)classes.data[end]))
-            end++;
-        if (end - position == expected_length && memcmp(classes.data + position, expected, expected_length) == 0) {
-            *found = true;
-            break;
-        }
-        position = end;
-    }
-    return LXA_OK;
-}
-
-static lxa_status_t has_any_class(lxa_dom_nodes_t* nodes, lxa_dom_ref_t element,
-                                  const char* const* names, size_t count, bool* found) {
-    *found = false;
-    for (size_t i = 0; i < count && !*found; i++) {
-        lxa_status_t status = element_has_class(nodes, element, names[i], found);
-        if (status != LXA_OK)
-            return status;
-    }
-    return LXA_OK;
-}
-
-static lxa_status_t node_follows_man_text(lxa_dom_nodes_t* nodes, lxa_dom_ref_t node, bool* found) {
-    lxa_status_t status = lxa_dom_nodes_prev_sibling(nodes, node, &node);
-    *found = false;
-    while (status == LXA_OK && node.handle) {
-        lxa_dom_kind_t kind;
-        lxa_span_t name;
-        status = lxa_dom_nodes_kind(nodes, node, &kind);
-        if (status != LXA_OK)
-            break;
-        if (kind == LXA_DOM_KIND_ELEMENT) {
-            status = lxa_dom_nodes_element_name(nodes, node, &name);
-            if (status != LXA_OK)
-                break;
-            if (span_equals(name, "hr")) {
-                status = element_has_class(nodes, node, "end-man-text", found);
-                if (status != LXA_OK || *found)
-                    break;
-            }
-        }
-        status = lxa_dom_nodes_prev_sibling(nodes, node, &node);
-    }
-    return status;
-}
-
-lxa_status_t bx_fetch_site_markdown_skip_node(BxFetchMarkdownSite site,
-                                               lxa_dom_nodes_t* nodes, lxa_dom_ref_t node, bool* skip) {
+BxMarkdownAction bx_fetch_markdown_element(BxFetchMarkdownSite site, bool hr,
+    const unsigned char* classes, size_t length, const unsigned char* id, size_t id_length) {
     static const char* const kernel[] = {"language-selection", "headerlink", "footer"};
     static const char* const man7[] = {"end-man-text", "nav-bar", "nav-end", "sec-table", "section-dir",
                                       "top-link", "footer"};
@@ -125,54 +54,55 @@ lxa_status_t bx_fetch_site_markdown_skip_node(BxFetchMarkdownSite site,
                                       "mw-jump-link", "mw-valign-text-top", "navbox", "noprint",
                                       "printfooter", "vector-column-end", "vector-column-start",
                                       "vector-header-container", "vertical-navbox"};
-    if (!skip || !nodes)
-        return LXA_ERROR_ARGUMENT;
-    *skip = false;
-    lxa_dom_kind_t kind;
-    lxa_status_t status = lxa_dom_nodes_kind(nodes, node, &kind);
-    if (status != LXA_OK || kind != LXA_DOM_KIND_ELEMENT)
-        return status;
-    lxa_span_t id;
+    const char* const* names;
+    size_t count;
     switch (site) {
         case BX_FETCH_MARKDOWN_SITE_KERNEL_SPHINX:
-            return has_any_class(nodes, node, kernel, sizeof(kernel) / sizeof(*kernel), skip);
+            names = kernel;
+            count = sizeof(kernel) / sizeof(*kernel);
+            break;
         case BX_FETCH_MARKDOWN_SITE_MAN7:
-            status = node_follows_man_text(nodes, node, skip);
-            if (status != LXA_OK || *skip)
-                return status;
-            return has_any_class(nodes, node, man7, sizeof(man7) / sizeof(*man7), skip);
+            names = man7;
+            count = sizeof(man7) / sizeof(*man7);
+            break;
         case BX_FETCH_MARKDOWN_SITE_RFC_EDITOR:
-            status = has_any_class(nodes, node, rfc, sizeof(rfc) / sizeof(*rfc), skip);
-            if (status != LXA_OK || *skip)
-                return status;
-            status = attribute(nodes, node, "id", &id);
-            if (status == LXA_OK)
-                *skip = span_equals(id, "section-toc.1");
-            return status;
+            if (equals(id, id_length, "section-toc.1"))
+                return BX_MARKDOWN_SKIP;
+            names = rfc;
+            count = sizeof(rfc) / sizeof(*rfc);
+            break;
         case BX_FETCH_MARKDOWN_SITE_WIKIPEDIA:
-            status = attribute(nodes, node, "id", &id);
-            if (status != LXA_OK)
-                return status;
-            if (span_equals(id, "p-lang-btn")) {
-                *skip = true;
-                return LXA_OK;
-            }
-            return has_any_class(nodes, node, wiki, sizeof(wiki) / sizeof(*wiki), skip);
-        case BX_FETCH_MARKDOWN_SITE_GENERIC:
-            return LXA_OK;
+            if (equals(id, id_length, "p-lang-btn"))
+                return BX_MARKDOWN_SKIP;
+            names = wiki;
+            count = sizeof(wiki) / sizeof(*wiki);
+            break;
+        default:
+            return BX_MARKDOWN_KEEP;
     }
-    return LXA_OK;
-}
-
-lxa_status_t bx_fetch_site_markdown_unwrap_node(BxFetchMarkdownSite site,
-                                                 lxa_dom_nodes_t* nodes, lxa_dom_ref_t node, bool* unwrap) {
-    if (!unwrap || !nodes)
-        return LXA_ERROR_ARGUMENT;
-    *unwrap = false;
-    if (site != BX_FETCH_MARKDOWN_SITE_RFC_EDITOR)
-        return LXA_OK;
-    lxa_dom_kind_t kind;
-    lxa_status_t status = lxa_dom_nodes_kind(nodes, node, &kind);
-    return status != LXA_OK || kind != LXA_DOM_KIND_ELEMENT
-        ? status : element_has_class(nodes, node, "selfRef", unwrap);
+    BxMarkdownAction action = BX_MARKDOWN_KEEP;
+    for (size_t at = 0; at < length;) {
+        if (isspace(classes[at])) {
+            at++;
+            continue;
+        }
+        size_t first = at++;
+        while (at < length && !isspace(classes[at])) at++;
+        const unsigned char* word = classes + first;
+        size_t n = at - first;
+        if (hr && site == BX_FETCH_MARKDOWN_SITE_MAN7 && equals(word, n, "end-man-text"))
+            return BX_MARKDOWN_END_MANUAL;
+        for (size_t i = 0; i < count; i++) {
+            if (equals(word, n, names[i])) {
+                /* A later class on this hr may be the sibling boundary. */
+                if (!hr || site != BX_FETCH_MARKDOWN_SITE_MAN7)
+                    return BX_MARKDOWN_SKIP;
+                action = BX_MARKDOWN_SKIP;
+                break;
+            }
+        }
+        if (site == BX_FETCH_MARKDOWN_SITE_RFC_EDITOR && equals(word, n, "selfRef"))
+            action = BX_MARKDOWN_UNWRAP;
+    }
+    return action;
 }

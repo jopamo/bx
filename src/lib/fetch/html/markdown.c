@@ -95,15 +95,16 @@ static bool native_markdown_style_hidden(lxa_span_t style) {
     return false;
 }
 
-static bool native_markdown_node(NativeMarkdown* context, lxa_dom_ref_t node, size_t depth);
+static bool native_markdown_node(NativeMarkdown* context, lxa_dom_ref_t node, size_t depth, bool* after_manual);
 
 static bool native_markdown_children(NativeMarkdown* context, lxa_dom_ref_t parent,
                                      size_t depth) {
     lxa_dom_ref_t child;
     if (!native_markdown_status(lxa_dom_nodes_first_child(context->nodes, parent, &child)))
         return false;
+    bool after_manual = false;
     while (child.handle) {
-        if (!native_markdown_node(context, child, depth))
+        if (!native_markdown_node(context, child, depth, &after_manual))
             return false;
         lxa_dom_ref_t next;
         if (!native_markdown_status(lxa_dom_nodes_next_sibling(context->nodes, child, &next)))
@@ -262,6 +263,31 @@ static bool native_markdown_attribute(NativeMarkdown* context, lxa_dom_ref_t nod
         lxa_dom_nodes_attribute_read(context->nodes, attr, &key, value));
 }
 
+/* One forward walk per sibling list; its marker does not cross a parent. */
+static bool site_element(NativeMarkdown* context, lxa_dom_ref_t node, lxa_span_t name,
+                         bool* after_manual, BxMarkdownAction* action) {
+    *action = BX_MARKDOWN_KEEP;
+    if (context->site == BX_FETCH_MARKDOWN_SITE_GENERIC)
+        return true;
+    if (*after_manual) {
+        *action = BX_MARKDOWN_SKIP;
+        return true;
+    }
+    lxa_span_t classes, id = {0};
+    if (!native_markdown_attribute(context, node, "class", &classes))
+        return false;
+    if ((context->site == BX_FETCH_MARKDOWN_SITE_RFC_EDITOR || context->site == BX_FETCH_MARKDOWN_SITE_WIKIPEDIA)
+        && !native_markdown_attribute(context, node, "id", &id))
+        return false;
+    *action = bx_fetch_markdown_element(context->site, native_markdown_name(name, "hr"),
+        classes.data, classes.length, id.data, id.length);
+    if (*action == BX_MARKDOWN_END_MANUAL) {
+        *after_manual = true;
+        *action = BX_MARKDOWN_SKIP;
+    }
+    return true;
+}
+
 static bool native_markdown_hidden(NativeMarkdown* context, lxa_dom_ref_t node,
                                    bool* hidden) {
     lxa_span_t key = {(const uint8_t*)"hidden", 6};
@@ -343,7 +369,7 @@ static bool native_markdown_block(NativeMarkdown* context, lxa_dom_ref_t node,
 }
 
 static bool native_markdown_has_h1(NativeMarkdown* context, lxa_dom_ref_t node,
-                                   size_t depth, bool* found) {
+                                   size_t depth, bool* found, bool* after_manual) {
     if (depth > 256) {
         errno = EFBIG;
         return false;
@@ -358,15 +384,13 @@ static bool native_markdown_has_h1(NativeMarkdown* context, lxa_dom_ref_t node,
             return false;
         if (skip)
             return true;
-        if (!native_markdown_status(bx_fetch_site_markdown_skip_node(
-            context->site, context->nodes, node, &skip)))
-            return false;
-        if (skip)
-            return true;
         lxa_span_t name;
         if (!native_markdown_status(lxa_dom_nodes_element_name(context->nodes, node, &name)))
             return false;
-        if (native_markdown_ignored(name))
+        BxMarkdownAction action;
+        if (!site_element(context, node, name, after_manual, &action))
+            return false;
+        if (action == BX_MARKDOWN_SKIP || native_markdown_ignored(name))
             return true;
         if (!native_markdown_hidden(context, node, &skip))
             return false;
@@ -383,8 +407,9 @@ static bool native_markdown_has_h1(NativeMarkdown* context, lxa_dom_ref_t node,
     lxa_dom_ref_t child;
     if (!native_markdown_status(lxa_dom_nodes_first_child(context->nodes, node, &child)))
         return false;
+    bool after_child_marker = false;
     while (child.handle && !*found) {
-        if (!native_markdown_has_h1(context, child, depth + 1, found))
+        if (!native_markdown_has_h1(context, child, depth + 1, found, &after_child_marker))
             return false;
         lxa_dom_ref_t next;
         if (!native_markdown_status(lxa_dom_nodes_next_sibling(context->nodes, child, &next)))
@@ -679,19 +704,25 @@ static bool native_markdown_element_is(NativeMarkdown* context, lxa_dom_ref_t no
 }
 
 static bool native_markdown_visible_cell(NativeMarkdown* context, lxa_dom_ref_t node,
-                                         bool* visible) {
-    bool th, td, hidden, skip;
-    if (!native_markdown_element_is(context, node, "th", &th)
-        || !native_markdown_element_is(context, node, "td", &td))
-        return false;
+                                         bool* after_manual, bool* visible) {
+    lxa_dom_kind_t kind;
     *visible = false;
-    if (!th && !td)
-        return true;
-    if (!native_markdown_hidden(context, node, &hidden)
-        || !native_markdown_status(bx_fetch_site_markdown_skip_node(
-            context->site, context->nodes, node, &skip)))
+    if (!native_markdown_status(lxa_dom_nodes_kind(context->nodes, node, &kind)))
         return false;
-    *visible = !hidden && !skip;
+    if (kind != LXA_DOM_KIND_ELEMENT)
+        return true;
+    lxa_span_t name;
+    if (!native_markdown_status(lxa_dom_nodes_element_name(context->nodes, node, &name)))
+        return false;
+    BxMarkdownAction action;
+    if (!site_element(context, node, name, after_manual, &action))
+        return false;
+    if (action == BX_MARKDOWN_SKIP || !(native_markdown_name(name, "td") || native_markdown_name(name, "th")))
+        return true;
+    bool hidden;
+    if (!native_markdown_hidden(context, node, &hidden))
+        return false;
+    *visible = !hidden;
     return true;
 }
 
@@ -717,7 +748,7 @@ static bool native_markdown_cell_span(NativeMarkdown* context, lxa_dom_ref_t nod
 }
 
 static bool native_markdown_table_cell_text(NativeMarkdown* context,
-                                             lxa_dom_ref_t node, size_t depth) {
+                                             lxa_dom_ref_t node, size_t depth, bool* after_manual) {
     if (depth > 256) {
         errno = EFBIG;
         return false;
@@ -735,12 +766,12 @@ static bool native_markdown_table_cell_text(NativeMarkdown* context,
     lxa_span_t name;
     if (!native_markdown_status(lxa_dom_nodes_element_name(context->nodes, node, &name)))
         return false;
-    bool hidden, skip;
+    bool hidden;
+    BxMarkdownAction action;
     if (!native_markdown_hidden(context, node, &hidden)
-        || !native_markdown_status(bx_fetch_site_markdown_skip_node(
-            context->site, context->nodes, node, &skip)))
+        || !site_element(context, node, name, after_manual, &action))
         return false;
-    if (hidden || skip || native_markdown_ignored(name)
+    if (hidden || action == BX_MARKDOWN_SKIP || native_markdown_ignored(name)
         || native_markdown_name(name, "img") || native_markdown_name(name, "image"))
         return true;
     if (native_markdown_name(name, "br")
@@ -749,8 +780,9 @@ static bool native_markdown_table_cell_text(NativeMarkdown* context,
     lxa_dom_ref_t child;
     if (!native_markdown_status(lxa_dom_nodes_first_child(context->nodes, node, &child)))
         return false;
+    bool after_child_marker = false;
     while (child.handle) {
-        if (!native_markdown_table_cell_text(context, child, depth + 1))
+        if (!native_markdown_table_cell_text(context, child, depth + 1, &after_child_marker))
             return false;
         lxa_dom_ref_t next;
         if (!native_markdown_status(lxa_dom_nodes_next_sibling(context->nodes, child, &next)))
@@ -766,9 +798,10 @@ static bool native_markdown_row_columns(NativeMarkdown* context, lxa_dom_ref_t r
     lxa_dom_ref_t cell;
     if (!native_markdown_status(lxa_dom_nodes_first_child(context->nodes, row, &cell)))
         return false;
+    bool after_manual = false;
     while (cell.handle) {
         bool visible;
-        if (!native_markdown_visible_cell(context, cell, &visible))
+        if (!native_markdown_visible_cell(context, cell, &after_manual, &visible))
             return false;
         if (visible) {
             size_t span;
@@ -798,19 +831,20 @@ static bool native_markdown_table_columns(NativeMarkdown* context,
     lxa_dom_ref_t child;
     if (!native_markdown_status(lxa_dom_nodes_first_child(context->nodes, node, &child)))
         return false;
+    bool after_manual = false;
     while (child.handle) {
         lxa_dom_kind_t kind;
         if (!native_markdown_status(lxa_dom_nodes_kind(context->nodes, child, &kind)))
             return false;
         if (kind == LXA_DOM_KIND_ELEMENT) {
-            bool hidden, skip, row, section;
+            bool hidden, row, section;
+            BxMarkdownAction action;
             lxa_span_t name;
             if (!native_markdown_status(lxa_dom_nodes_element_name(context->nodes, child, &name))
                 || !native_markdown_hidden(context, child, &hidden)
-                || !native_markdown_status(bx_fetch_site_markdown_skip_node(
-                    context->site, context->nodes, child, &skip)))
+                || !site_element(context, child, name, &after_manual, &action))
                 return false;
-            if (!hidden && !skip) {
+            if (!hidden && action != BX_MARKDOWN_SKIP) {
                 row = native_markdown_name(name, "tr");
                 section = native_markdown_name(name, "thead")
                     || native_markdown_name(name, "tbody") || native_markdown_name(name, "tfoot");
@@ -843,15 +877,16 @@ static bool native_markdown_table_row(NativeMarkdown* context, lxa_dom_ref_t row
     lxa_dom_ref_t cell;
     if (!native_markdown_status(lxa_dom_nodes_first_child(context->nodes, row, &cell)))
         return false;
+    bool after_manual = false;
     while (cell.handle) {
         bool visible;
-        if (!native_markdown_visible_cell(context, cell, &visible))
+        if (!native_markdown_visible_cell(context, cell, &after_manual, &visible))
             return false;
         if (visible) {
             size_t span;
             if (!native_markdown_cell_span(context, cell, &span)
                 || !bx_markdown_writer_raw(context->output, " ", 1u)
-                || !native_markdown_table_cell_text(context, cell, 0)
+                || !native_markdown_table_cell_text(context, cell, 0, &after_manual)
                 || !bx_markdown_writer_raw(context->output, " |", 2u))
                 return false;
             for (size_t i = 1; i < span; i++) {
@@ -957,25 +992,17 @@ static bool native_markdown_table(NativeMarkdown* context, lxa_dom_ref_t table,
         && bx_markdown_writer_newlines(context->output, 2u);
 }
 
-static bool native_markdown_node(NativeMarkdown* context, lxa_dom_ref_t node, size_t depth) {
+static bool native_markdown_node(NativeMarkdown* context, lxa_dom_ref_t node, size_t depth, bool* after_manual) {
     if (depth > 256) {
         errno = EFBIG;
         return false;
     }
-    bool skip = false, unwrap = false;
+    bool skip = false;
     if (context->lore && !native_markdown_status(
         bx_fetch_lore_markdown_skip_node(context->nodes, node, &skip)))
         return false;
     if (skip)
         return true;
-    if (!native_markdown_status(bx_fetch_site_markdown_skip_node(
-        context->site, context->nodes, node, &skip)))
-        return false;
-    if (skip)
-        return true;
-    if (!native_markdown_status(bx_fetch_site_markdown_unwrap_node(
-        context->site, context->nodes, node, &unwrap)))
-        return false;
     lxa_dom_kind_t kind;
     if (!native_markdown_status(lxa_dom_nodes_kind(context->nodes, node, &kind)))
         return false;
@@ -989,14 +1016,17 @@ static bool native_markdown_node(NativeMarkdown* context, lxa_dom_ref_t node, si
     lxa_span_t name;
     if (!native_markdown_status(lxa_dom_nodes_element_name(context->nodes, node, &name)))
         return false;
-    if (native_markdown_ignored(name))
+    BxMarkdownAction action;
+    if (!site_element(context, node, name, after_manual, &action))
+        return false;
+    if (action == BX_MARKDOWN_SKIP || native_markdown_ignored(name))
         return true;
     bool hidden;
     if (!native_markdown_hidden(context, node, &hidden))
         return false;
     if (hidden)
         return true;
-    if (unwrap || native_markdown_name(name, "span") || native_markdown_name(name, "body"))
+    if (action == BX_MARKDOWN_UNWRAP || native_markdown_name(name, "span") || native_markdown_name(name, "body"))
         return native_markdown_children(context, node, depth + 1);
     if (name.length == 2 && name.data[0] == 'h' && name.data[1] >= '1' && name.data[1] <= '6') {
         return native_markdown_heading(context, node, depth, (size_t)(name.data[1] - '0'));
@@ -1123,7 +1153,7 @@ char* bx_fetch_html_to_markdown(const char* base_url, const char* html_data,
     }
     bool has_h1 = false;
     bool rendered = ready && body.handle
-        && native_markdown_has_h1(&context, body, 0, &has_h1);
+        && native_markdown_has_h1(&context, body, 0, &has_h1, &(bool){false});
     if (rendered && !has_h1 && !context.lore) {
         lxa_dom_ref_t title;
         rendered = native_markdown_find_head_element(&context,

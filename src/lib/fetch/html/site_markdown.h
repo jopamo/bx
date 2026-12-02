@@ -2,8 +2,7 @@
 #define BX_FETCH_HTML_SITE_MARKDOWN_H
 
 #include <stdbool.h>
-
-#include <liblexa/dom.h>
+#include <stddef.h>
 
 typedef enum {
     BX_FETCH_MARKDOWN_SITE_GENERIC = 0,
@@ -13,7 +12,14 @@ typedef enum {
     BX_FETCH_MARKDOWN_SITE_WIKIPEDIA,
 } BxFetchMarkdownSite;
 
+typedef enum {
+    BX_MARKDOWN_KEEP, BX_MARKDOWN_SKIP, BX_MARKDOWN_UNWRAP, BX_MARKDOWN_END_MANUAL
+} BxMarkdownAction;
+
 BxFetchMarkdownSite bx_fetch_markdown_site_for_url(const char* base_url);
-lxa_status_t bx_fetch_site_markdown_skip_node(BxFetchMarkdownSite site, lxa_dom_nodes_t* nodes, lxa_dom_ref_t node, bool* skip);
-lxa_status_t bx_fetch_site_markdown_unwrap_node(BxFetchMarkdownSite site, lxa_dom_nodes_t* nodes, lxa_dom_ref_t node, bool* unwrap);
+
+/* Classify one element from borrowed attributes. END_MANUAL also hides later
+ * element siblings, but not text siblings or nodes in another parent. */
+BxMarkdownAction bx_fetch_markdown_element(BxFetchMarkdownSite site, bool hr,
+    const unsigned char* classes, size_t length, const unsigned char* id, size_t id_length);
 #endif
