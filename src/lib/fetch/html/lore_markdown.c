@@ -58,7 +58,8 @@ static lxa_status_t lore_is_tag(lxa_dom_nodes_t* nodes, lxa_dom_ref_t node,
 }
 
 static lxa_status_t lore_pre_is_junk(lxa_dom_nodes_t* nodes, lxa_dom_ref_t node,
-                                     bool* skip) {
+                                     bool* skip, bool* reply_marker) {
+    *reply_marker = false;
     lxa_status_t status = lore_is_tag(nodes, node, "pre", skip);
     if (status != LXA_OK || !*skip)
         return status;
@@ -66,8 +67,10 @@ static lxa_status_t lore_pre_is_junk(lxa_dom_nodes_t* nodes, lxa_dom_ref_t node,
     status = lore_attribute(nodes, node, "id", &id);
     if (status != LXA_OK)
         return status;
-    if (id.length == 1 && id.data[0] == 'R')
+    if (id.length == 1 && id.data[0] == 'R') {
+        *reply_marker = true;
         return LXA_OK;
+    }
     lxa_allocator_t allocator = lxa_allocator_default();
     lxa_buffer_t text;
     status = lxa_buffer_init(&text, &allocator);
@@ -80,52 +83,30 @@ static lxa_status_t lore_pre_is_junk(lxa_dom_nodes_t* nodes, lxa_dom_ref_t node,
     return status;
 }
 
-static lxa_status_t lore_follows_reply_instructions(lxa_dom_nodes_t* nodes,
-                                                     lxa_dom_ref_t node, bool* skip) {
-    lxa_status_t status = lxa_dom_nodes_prev_sibling(nodes, node, &node);
-    *skip = false;
-    while (status == LXA_OK && node.handle) {
-        lxa_dom_kind_t kind;
-        status = lxa_dom_nodes_kind(nodes, node, &kind);
-        if (status != LXA_OK)
-            return status;
-        if (kind == LXA_DOM_KIND_ELEMENT) {
-            bool match;
-            status = lore_is_tag(nodes, node, "hr", &match);
-            if (status != LXA_OK || match)
-                return status;
-            status = lore_is_tag(nodes, node, "pre", &match);
-            if (status != LXA_OK)
-                return status;
-            if (match) {
-                lxa_span_t id;
-                status = lore_attribute(nodes, node, "id", &id);
-                if (status != LXA_OK)
-                    return status;
-                if (id.length == 1 && id.data[0] == 'R') {
-                    *skip = true;
-                    return LXA_OK;
-                }
-            }
-        }
-        status = lxa_dom_nodes_prev_sibling(nodes, node, &node);
-    }
-    return status;
-}
-
 lxa_status_t bx_fetch_lore_markdown_skip_node(lxa_dom_nodes_t* nodes,
-                                               lxa_dom_ref_t node, bool* skip) {
-    if (!nodes || !skip)
+                                               lxa_dom_ref_t node, bool* after_reply, bool* skip) {
+    if (!nodes || !after_reply || !skip)
         return LXA_ERROR_ARGUMENT;
     *skip = false;
     if (!node.handle)
         return LXA_OK;
-    lxa_status_t status = lore_pre_is_junk(nodes, node, skip);
-    if (status != LXA_OK || *skip)
+    bool reply_marker;
+    lxa_status_t status = lore_pre_is_junk(nodes, node, skip, &reply_marker);
+    if (status != LXA_OK)
         return status;
-    status = lore_follows_reply_instructions(nodes, node, skip);
-    if (status != LXA_OK || *skip)
+    if (reply_marker)
+        *after_reply = true;
+    if (*skip)
+        return LXA_OK;
+    if (*after_reply) {
+        bool hr;
+        status = lore_is_tag(nodes, node, "hr", &hr);
+        if (status == LXA_OK) {
+            *after_reply = !hr;
+            *skip = true; /* The terminating hr is part of the reply section. */
+        }
         return status;
+    }
     lxa_dom_kind_t kind;
     status = lxa_dom_nodes_kind(nodes, node, &kind);
     if (status != LXA_OK)
@@ -163,7 +144,7 @@ lxa_status_t bx_fetch_lore_markdown_skip_node(lxa_dom_nodes_t* nodes,
                 continue;
             }
         }
-        return lore_pre_is_junk(nodes, node, skip);
+        return lore_pre_is_junk(nodes, node, skip, &reply_marker);
     }
     return status;
 }
