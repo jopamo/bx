@@ -10,6 +10,8 @@ struct ash_word;
 struct ash_source_location;
 struct bx_text_buffer;
 
+bool ash_expansion_unbound_parameter(struct ash_shell* shell, const char* name, size_t name_length);
+
 enum ash_expansion_context {
     ASH_EXPANSION_WORD = 0,
     /* Scalar prompt; optional substitutions follow the privilege policy. */

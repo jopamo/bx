@@ -4,10 +4,15 @@
 #include <stddef.h>
 #include <stdbool.h>
 
+struct ash_command;
 struct ash_shell;
+
+int ash_let_builtin(struct ash_shell* shell, const struct ash_command* command);
 
 struct ash_arithmetic_error {
     const char* message;
+    /* Start of an unexpected operand byte in the original expression. */
+    const char* invalid_operand;
     const char* name;
     size_t name_length;
     bool nounset;

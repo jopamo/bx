@@ -26,6 +26,7 @@ static const struct ash_builtin_definition ash_builtins[] = {
     {"getopts", ASH_BUILTIN_GETOPTS},
     {"hash", ASH_BUILTIN_HASH},
     {"kill", ASH_BUILTIN_KILL},
+    {"let", ASH_BUILTIN_LET},
     {"read", ASH_BUILTIN_READ},
     {"readonly", ASH_BUILTIN_READONLY},
     {"return", ASH_BUILTIN_RETURN},
@@ -70,6 +71,7 @@ static enum ash_command_resolution_kind ash_builtin_resolution_kind(
         case ASH_BUILTIN_COMMAND:
         case ASH_BUILTIN_GETOPTS:
         case ASH_BUILTIN_HASH:
+        case ASH_BUILTIN_LET:
         case ASH_BUILTIN_KILL:
         case ASH_BUILTIN_READ:
         case ASH_BUILTIN_UNALIAS:
@@ -92,7 +94,7 @@ static const struct ash_builtin_definition* ash_builtin_find(const struct ash_sh
          i < sizeof(ash_builtins) / sizeof(ash_builtins[0]);
          i++) {
         if (strcmp(name, ash_builtins[i].name) == 0) {
-            if (ash_builtins[i].builtin == ASH_BUILTIN_BUILTIN && (shell == NULL || !ash_shell_policy_is_bash(&shell->policy)))
+            if ((ash_builtins[i].builtin == ASH_BUILTIN_BUILTIN || ash_builtins[i].builtin == ASH_BUILTIN_LET) && (shell == NULL || !ash_shell_policy_is_bash(&shell->policy)))
                 return NULL;
             return &ash_builtins[i];
         }

@@ -100,6 +100,7 @@ bool ash_var_set(
  * Builtin side-effect writes update the caller beneath a command-prefix
  * frame, plus the visible temporary binding when one exists.
  */
+bool ash_var_assign_builtin(struct ash_shell* shell, const char* name, size_t length, const char* value);
 bool ash_var_set_caller(
     struct ash_shell* shell,
     const char* name,

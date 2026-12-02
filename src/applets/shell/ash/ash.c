@@ -18,6 +18,7 @@
 #include "applets.h"
 #include "applets/shell/ash/applet_command.h"
 #include "applets/shell/ash/alias_builtins.h"
+#include "applets/shell/ash/arithmetic.h"
 #include "applets/shell/ash/aliases.h"
 #include "applets/shell/ash/command.h"
 #include "applets/shell/ash/command_cache.h"
@@ -1622,6 +1623,8 @@ static int ash_run_builtin(struct ash_shell* shell, enum ash_builtin_kind builti
             return ash_builtin_hash(shell, command);
         case ASH_BUILTIN_TIMES:
             return ash_builtin_times(shell, command);
+        case ASH_BUILTIN_LET:
+            return ash_let_builtin(shell, command);
         case ASH_BUILTIN_KILL:
             return ash_kill_builtin(shell, command);
         case ASH_BUILTIN_GETOPTS:

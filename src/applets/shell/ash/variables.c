@@ -516,34 +516,34 @@ bool ash_var_set_local(
     );
 }
 
-static bool ash_var_set_caller_with_offset(
-    struct ash_shell* shell, const char* name, const char* value,
-    bool force_export, size_t offset
-) {
+static bool ash_var_set_caller_with_offset(struct ash_shell* shell, const char* name, size_t name_length, const char* value, bool force_export, size_t offset, enum ash_var_write_kind kind) {
     struct ash_scope* current = ash_scope_current(shell);
     bool temporary = current != NULL && current->kind == ASH_SCOPE_TEMPORARY_ASSIGNMENT;
-    size_t name_length = strlen(name);
     struct ash_scope* owner = NULL;
-    (void)ash_scope_lookup_variable_mut(shell, name, name_length, temporary ? ASH_SCOPE_LOOKUP_OUTER : ASH_SCOPE_LOOKUP_VISIBLE, &owner);
+    struct ash_var* var = ash_scope_lookup_variable_mut(shell, name, name_length, temporary ? ASH_SCOPE_LOOKUP_OUTER : ASH_SCOPE_LOOKUP_VISIBLE, &owner);
     if (owner == NULL) {
         owner = ash_scope_global(shell);
     }
-    if (!ash_var_set_in_scope(shell, owner, name, name_length, value, 0u, force_export)) {
+    struct ash_var* prefix = temporary ? ash_var_find_in_scope(current, name, name_length) : NULL;
+    if (!ash_var_writable(shell, prefix, kind) || !ash_var_store(shell, owner, var, kind, name, name_length, value, 0u, force_export)) {
         return false;
     }
     if (offset != 0u)
         ash_var_find_in_scope(owner, name, name_length)->option_offset = offset;
-    struct ash_var* prefix = temporary ? ash_var_find_in_scope(current, name, name_length) : NULL;
     if (prefix == NULL)
         return true;
-    if (!ash_var_set_in_scope(shell, current, name, name_length, value, 0u, force_export))
+    if (!ash_var_store(shell, current, prefix, kind, name, name_length, value, 0u, force_export))
         return false;
     prefix->option_offset = offset;
     return true;
 }
 
+bool ash_var_assign_builtin(struct ash_shell* shell, const char* name, size_t length, const char* value) {
+    return ash_var_set_caller_with_offset(shell, name, length, value, false, 0u, ASH_WRITE_BUILTIN);
+}
+
 bool ash_var_set_caller(struct ash_shell* shell, const char* name, const char* value, bool force_export) {
-    return ash_var_set_caller_with_offset(shell, name, value, force_export, 0u);
+    return ash_var_set_caller_with_offset(shell, name, strlen(name), value, force_export, 0u, ASH_WRITE_ASSIGNMENT);
 }
 
 size_t ash_var_optind_offset(const struct ash_shell* shell) {
@@ -552,7 +552,7 @@ size_t ash_var_optind_offset(const struct ash_shell* shell) {
 }
 
 bool ash_var_set_optind(struct ash_shell* shell, const char* value, size_t offset) {
-    return ash_var_set_caller_with_offset(shell, "OPTIND", value, false, offset);
+    return ash_var_set_caller_with_offset(shell, "OPTIND", 6u, value, false, offset, ASH_WRITE_ASSIGNMENT);
 }
 
 bool ash_var_set_temporary(

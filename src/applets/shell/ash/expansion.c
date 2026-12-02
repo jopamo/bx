@@ -139,7 +139,7 @@ static size_t ash_parameter_character_count(const char* value) {
     return count;
 }
 
-static bool ash_expansion_unbound_parameter(struct ash_shell* shell, const char* name, size_t name_length) {
+bool ash_expansion_unbound_parameter(struct ash_shell* shell, const char* name, size_t name_length) {
     ash_diag_unbound_parameter(shell, name, name_length);
     return ash_expansion_fail(shell, !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_INTERACTIVE));
 }

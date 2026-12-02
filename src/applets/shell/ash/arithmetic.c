@@ -6,6 +6,9 @@
 #include <string.h>
 
 #include "applets/shell/ash/arithmetic.h"
+#include "applets/shell/ash/command.h"
+#include "applets/shell/ash/diagnostic.h"
+#include "applets/shell/ash/expansion.h"
 #include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/variables.h"
 
@@ -187,10 +190,11 @@ static const char* ash_arithmetic_resolve(const struct ash_shell* shell, struct 
     return error;
 }
 
-static const char* ash_arithmetic_store(struct ash_shell* shell, const struct ash_arithmetic_entry* target, long value, struct ash_arithmetic_error* diagnostic) {
+static const char* ash_arithmetic_store(struct ash_shell* shell, const struct ash_arithmetic_entry* target, long value, bool builtin, struct ash_arithmetic_error* diagnostic) {
     char text[sizeof(long) * CHAR_BIT + 2u];
     snprintf(text, sizeof(text), "%ld", value);
-    if (!ash_var_set_with_export(shell, target->name, target->name_length, text, false)) {
+    bool stored = builtin ? ash_var_assign_builtin(shell, target->name, target->name_length, text) : ash_var_set_with_export(shell, target->name, target->name_length, text, false);
+    if (!stored) {
         diagnostic->reported = true;
         return "variable assignment failed";
     }
@@ -201,6 +205,7 @@ static const char* ash_arithmetic_reduce(struct ash_shell* shell,
                                          struct ash_arithmetic_stack* operators,
                                          struct ash_arithmetic_stack* values,
                                          bool* suppressed,
+                                         bool builtin,
                                          struct ash_arithmetic_error* diagnostic) {
     struct ash_arithmetic_entry entry = operators->entries[--operators->count];
     enum ash_arithmetic_operator operator = entry.operator;
@@ -352,7 +357,7 @@ static const char* ash_arithmetic_reduce(struct ash_shell* shell,
                 return "unsupported operator";
         }
         if (assignment) {
-            error = ash_arithmetic_store(shell, &left_entry, value, diagnostic);
+            error = ash_arithmetic_store(shell, &left_entry, value, builtin, diagnostic);
             if (error != NULL)
                 return error;
         }
@@ -516,7 +521,7 @@ static int ash_arithmetic_step(const char* expression, size_t length, size_t pos
     return expression[position] == '+' ? 1 : expression[position] == '-' ? -1 : 0;
 }
 
-static const char* ash_arithmetic_update(struct ash_shell* shell, struct ash_arithmetic_entry* target, int step, bool prefix, bool suppressed, struct ash_arithmetic_error* diagnostic) {
+static const char* ash_arithmetic_update(struct ash_shell* shell, struct ash_arithmetic_entry* target, int step, bool prefix, bool suppressed, bool builtin, struct ash_arithmetic_error* diagnostic) {
     long value = 0;
     if (!suppressed) {
         const char* error = ash_arithmetic_resolve(shell, target, diagnostic);
@@ -525,7 +530,7 @@ static const char* ash_arithmetic_update(struct ash_shell* shell, struct ash_ari
         long updated;
         if (__builtin_add_overflow(target->value, step, &updated))
             return "integer overflow";
-        error = ash_arithmetic_store(shell, target, updated, diagnostic);
+        error = ash_arithmetic_store(shell, target, updated, builtin, diagnostic);
         if (error != NULL)
             return error;
         value = prefix ? updated : target->value;
@@ -534,7 +539,7 @@ static const char* ash_arithmetic_update(struct ash_shell* shell, struct ash_ari
     return NULL;
 }
 
-bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, size_t length, long* result, struct ash_arithmetic_error* diagnostic) {
+static bool ash_arithmetic_eval(struct ash_shell* shell, const char* expression, size_t length, bool builtin, long* result, struct ash_arithmetic_error* diagnostic) {
     *diagnostic = (struct ash_arithmetic_error){0};
     bool bash = ash_shell_policy_is_bash(&shell->policy);
     const char* whitespace = bash ? " \t\n" : " \t\n\r\v\f";
@@ -560,7 +565,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
                 break;
             }
             if (!operand && values.entries[values.count - 1u].name != NULL) {
-                error = ash_arithmetic_update(shell, &values.entries[values.count - 1u], step, false, suppressed, diagnostic);
+                error = ash_arithmetic_update(shell, &values.entries[values.count - 1u], step, false, suppressed, builtin, diagnostic);
                 position += 2u;
                 continue;
             }
@@ -595,7 +600,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
                 value.name = expression + start;
                 value.name_length = position - start;
                 if (prefix != 0) {
-                    error = ash_arithmetic_update(shell, &value, prefix, true, suppressed, diagnostic);
+                    error = ash_arithmetic_update(shell, &value, prefix, true, suppressed, builtin, diagnostic);
                     size_t next = ash_arithmetic_skip_space(expression, length, position, whitespace);
                     if (error == NULL && ash_arithmetic_step(expression, length, next) != 0)
                         error = "invalid assignment target";
@@ -616,6 +621,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
                 }
             }
             else {
+                diagnostic->invalid_operand = expression + position;
                 error = "invalid operand";
             }
             if (error == NULL && !ash_arithmetic_push(&values, value)) {
@@ -626,7 +632,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
         }
         if (character == ')') {
             while (operators.count != 0u && operators.entries[operators.count - 1u].operator != ARITH_OPEN && error == NULL) {
-                error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, diagnostic);
+                error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, builtin, diagnostic);
             }
             if (error == NULL) {
                 if (operators.count == 0u) {
@@ -649,7 +655,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
         }
         if (character == ':') {
             while (operators.count != 0u && operators.entries[operators.count - 1u].operator != ARITH_QUESTION && operators.entries[operators.count - 1u].operator != ARITH_OPEN && error == NULL) {
-                error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, diagnostic);
+                error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, builtin, diagnostic);
             }
             if (error == NULL) {
                 if (operators.count == 0u || operators.entries[operators.count - 1u].operator != ARITH_QUESTION) {
@@ -667,7 +673,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
         }
         if (character == '?') {
             while (operators.count != 0u && ash_arithmetic_precedence(operators.entries[operators.count - 1u].operator) > ash_arithmetic_precedence(ARITH_QUESTION) && error == NULL) {
-                error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, diagnostic);
+                error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, builtin, diagnostic);
             }
             if (error == NULL && !suppressed) {
                 error = ash_arithmetic_resolve(shell, &values.entries[values.count - 1u], diagnostic);
@@ -693,7 +699,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
                (ash_arithmetic_precedence(operators.entries[operators.count - 1u].operator) > ash_arithmetic_precedence(operator) ||
                 (!right_associative && ash_arithmetic_precedence(operators.entries[operators.count - 1u].operator) == ash_arithmetic_precedence(operator))) &&
                error == NULL) {
-            error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, diagnostic);
+            error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, builtin, diagnostic);
         }
         bool logical = operator == ARITH_LOGICAL_OR || operator == ARITH_LOGICAL_AND;
         if (error == NULL && bash && ash_arithmetic_assignment(operator) && values.entries[values.count - 1u].name == NULL) {
@@ -716,7 +722,7 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
         error = "missing operand";
     }
     while (operators.count != 0u && error == NULL) {
-        error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, diagnostic);
+        error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, builtin, diagnostic);
     }
     if (error == NULL) {
         if (values.count != 1u) {
@@ -733,4 +739,38 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
     ash_arithmetic_stack_destroy(&operators);
     diagnostic->message = error;
     return error == NULL;
+}
+
+bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, size_t length, long* result, struct ash_arithmetic_error* diagnostic) {
+    return ash_arithmetic_eval(shell, expression, length, false, result, diagnostic);
+}
+
+int ash_let_builtin(struct ash_shell* shell, const struct ash_command* command) {
+    size_t i = 1u;
+    if (i < command->word_count && strcmp(command->words[i], "--help") == 0) {
+        puts("let: let arg [arg ...]\n    Evaluate each arithmetic expression; return 1 if the last value is zero.");
+        return 2;
+    }
+    if (i < command->word_count && strcmp(command->words[i], "--") == 0)
+        i++;
+    if (i == command->word_count) {
+        ash_diag(shell, "let: expression expected");
+        return 1;
+    }
+    long value = 0;
+    for (; i < command->word_count; i++) {
+        /* argv has already undergone word expansion; do not expand it again. */
+        const char* expression = command->words[i];
+        struct ash_arithmetic_error error;
+        if (ash_arithmetic_eval(shell, expression, strlen(expression), true, &value, &error))
+            continue;
+        if (error.nounset)
+            (void)ash_expansion_unbound_parameter(shell, error.name, error.name_length);
+        else if (error.invalid_operand != NULL)
+            ash_diag(shell, "let: %s: arithmetic syntax error: operand expected (error token is \"%s\")", expression, error.invalid_operand);
+        else if (!error.reported)
+            ash_diag(shell, "let: %s: %s", expression, error.message);
+        return 1;
+    }
+    return value == 0 ? 1 : 0;
 }
