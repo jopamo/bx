@@ -1,4 +1,6 @@
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +13,8 @@
 #include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/traps.h"
 #include "applets/shell/ash/variables.h"
+#include "bx/diag.h"
+#include "lib/size_parse.h"
 #include "lib/text_buffer.h"
 #include "lib/time_parse.h"
 
@@ -65,7 +69,7 @@ static bool ash_read_field(const struct ash_read_line* line, size_t* cursor, siz
     return true;
 }
 
-static int ash_read_input(struct ash_shell* shell, struct ash_read_line* line, bool raw, char delimiter,
+static int ash_read_input(struct ash_shell* shell, int fd, struct ash_read_line* line, bool raw, char delimiter,
                           const struct timespec* deadline) {
     bool escaped = false;
     for (;;) {
@@ -83,12 +87,12 @@ static int ash_read_input(struct ash_shell* shell, struct ash_read_line* line, b
             if (remaining.tv_sec == 0 && remaining.tv_nsec == 0)
                 return 128 + SIGALRM;
         }
-        int wait = ash_trap_signal_wait_readable(shell, STDIN_FILENO, deadline ? &remaining : NULL);
+        int wait = ash_trap_signal_wait_readable(shell, fd, deadline ? &remaining : NULL);
         if (wait < 0)
             return -1;
         if (wait > 0)
             return 128 + SIGALRM;
-        ssize_t count = read(STDIN_FILENO, &byte, 1u);
+        ssize_t count = read(fd, &byte, 1u);
         if (count < 0)
             return -1;
         if (count == 0)
@@ -111,8 +115,33 @@ static int ash_read_input(struct ash_shell* shell, struct ash_read_line* line, b
     }
 }
 
+static bool ash_read_select_fd(struct ash_shell* shell, const char* value, int* selected) {
+    uintmax_t number;
+    if (!bx_size_parse_uint(value, &number) || number > INT_MAX) {
+        ash_diag(shell, "read: %s: invalid file descriptor specification", value);
+        return false;
+    }
+    int fd = (int)number;
+    /* Script and redirection-save descriptors are shell-owned (CLOEXEC).
+     * Only borrow descriptors visible to child commands. */
+    int flags = fcntl(fd, F_GETFD);
+    int error = flags < 0 ? errno : (flags & FD_CLOEXEC) ? EBADF : 0;
+    if (error == 0) {
+        flags = fcntl(fd, F_GETFL);
+        error = flags < 0 ? errno : (flags & O_ACCMODE) == O_WRONLY ? EBADF : 0;
+    }
+    if (error != 0) {
+        ash_diag(shell, "read: %d: invalid file descriptor: %s", fd, bx_strerror(error));
+        return false;
+    }
+    *selected = fd;
+    return true;
+}
+
 int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command) {
     bool raw = false;
+    bool bash = ash_shell_policy_is_bash(&shell->policy);
+    int fd = STDIN_FILENO;
     char delimiter = '\n';
     bool timed = false;
     uint64_t timeout_ns = 0u;
@@ -129,7 +158,7 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
             if (option[i] == 'r') {
                 raw = true;
             }
-            else if (option[i] == 'd' || option[i] == 't') {
+            else if (option[i] == 'd' || option[i] == 't' || (bash && option[i] == 'u')) {
                 const char* value = option[i + 1u] ? option + i + 1u :
                     ++index < command->word_count ? command->words[index] : NULL;
                 if (value == NULL) {
@@ -138,6 +167,10 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
                 }
                 if (option[i] == 'd') {
                     delimiter = value[0];
+                }
+                else if (option[i] == 'u') {
+                    if (!ash_read_select_fd(shell, value, &fd))
+                        return 1;
                 }
                 else {
                     struct bx_time_duration_parse_result parsed;
@@ -156,7 +189,7 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
                 break;
             }
             else {
-                ash_diag(shell, "read: usage: read [-r] [-d DELIM] [-t SECONDS] [--] [NAME...]");
+                ash_diag(shell, "read: usage: read [-r] [-d DELIM] [-t SECONDS]%s [--] [NAME...]", bash ? " [-u FD]" : "");
                 return 2;
             }
         }
@@ -171,7 +204,7 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
     if (timed) {
         if (timeout_ns == 0u) {
             const struct timespec immediate = {0};
-            int wait = ash_trap_signal_wait_readable(shell, STDIN_FILENO, &immediate);
+            int wait = ash_trap_signal_wait_readable(shell, fd, &immediate);
             if (wait < 0 && errno != EINTR)
                 ash_exec_error(shell, "read", errno);
             return wait == 0 ? 0 : 1;
@@ -189,7 +222,7 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
     const char* current_ifs = ash_var_get(shell, "IFS");
     struct ash_read_line line = {
         .ifs = current_ifs != NULL ? current_ifs : " \t\n",
-        .bash = ash_shell_policy_is_bash(&shell->policy),
+        .bash = bash,
     };
     size_t count = command->word_count - index;
     char** values = calloc(count != 0u ? count : 1u, sizeof(*values));
@@ -199,7 +232,7 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
         goto done;
     }
     line.ifs_length = strlen(line.ifs);
-    status = ash_read_input(shell, &line, raw, delimiter, timed ? &deadline : NULL);
+    status = ash_read_input(shell, fd, &line, raw, delimiter, timed ? &deadline : NULL);
     if (status < 0) {
         if (errno != EINTR)
             ash_exec_error(shell, "read", errno);
