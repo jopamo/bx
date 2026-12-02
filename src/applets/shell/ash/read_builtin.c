@@ -179,6 +179,10 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
                         !bx_time_parse_duration_seconds(value, NULL, &parsed) ||
                         !bx_time_seconds_to_timespec(parsed.seconds, &duration) ||
                         !bx_time_timespec_to_nanoseconds_u64(&duration, &timeout_ns)) {
+                        if (bash) {
+                            ash_diag(shell, "read: %s: invalid timeout specification", value);
+                            return 1;
+                        }
                         ash_diag(shell, "read: invalid timeout '%s'", value);
                         return 2;
                     }
