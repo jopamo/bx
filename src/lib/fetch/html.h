@@ -11,6 +11,8 @@
  *   directly.
  *
  * Ownership and lifetime:
+ * - Keep the complete input alive and unchanged until the call returns, including
+ *   while base/link/rewrite callbacks run.
  * - Callback URL arguments are borrowed and only valid during the callback.
  * - BxFetchLinkRewriteCallback must return a heap string on rewrite; ownership of
  *   the returned string is transferred to the parser.

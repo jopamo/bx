@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "lib/fetch/html.h"
 #include "lib/text_buffer.h"
+#include <liblexa/html_rewrite.h>
+#include <liblexa2/html_source.h>
 #include <ctype.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -401,12 +403,9 @@ int bx_fetch_css_extract_links(const char* css_data, size_t len, BxFetchLinkCall
 typedef struct {
     BxFetchHtmlBaseCallback callback;
     void* userdata;
-    bool seen;
+    const lxa_encoding_t* encoding;
     int error;
 } HtmlBaseContext;
-
-#include <liblexa/html_rewrite.h>
-#include <liblexa2/html_source.h>
 
 typedef struct {
     char* data;
@@ -433,13 +432,13 @@ typedef struct {
 
 static lxa_status_t source_base(void* context, const lxa_html_source_attribute_t* event) {
     HtmlBaseContext* state = context;
-    if (state->seen)
+    if (state->encoding)
         return LXA_OK;
     char* url = strndup(event->value.data ? (const char*)event->value.data : "",
                        event->value.length);
     if (!url)
         return LXA_ERROR_NO_MEMORY;
-    state->seen = true;
+    state->encoding = event->encoding;
     int result = state->callback(state->userdata, url);
     free(url);
     if (!result)
@@ -503,21 +502,29 @@ static int source_encoding(lxa_span_t input, lxa_html_extract_options_t* options
     return 0;
 }
 
-static int source_first_base(const lxa_allocator_t* allocator,
-                             const lxa_limits_t* limits, lxa_span_t input,
-                             HtmlBaseContext* base, const lxa_html_extract_options_t* options) {
-    if (!base->callback)
+static int source_prepare(const lxa_allocator_t* allocator, const lxa_limits_t* limits,
+                          lxa_span_t input, BxFetchHtmlBaseCallback callback, void* userdata,
+                          lxa_html_extract_options_t* options) {
+    if (source_encoding(input, options))
+        return -1;
+    if (!callback)
         return 0;
     const lxa_html_source_target_t target = {
         {(const uint8_t*)"base", 4}, {(const uint8_t*)"href", 4}
     };
+    HtmlBaseContext base = {.callback = callback, .userdata = userdata};
     lxa_html_result_t result;
     lxa_status_t status = lxa_html_extract_attributes(allocator, limits, input, options,
-        &target, 1, source_base, base, &result, NULL);
-    if (status == LXA_OK)
+        &target, 1, source_base, &base, &result, NULL);
+    if (status == LXA_OK) {
+        /* Event spans expire in the callback; the final encoding identity does not.
+         * Keep the original BOM prefix, and leave automatic selection alone on a miss. */
+        if (base.encoding)
+            options->encoding = base.encoding;
         return 0;
-    if (result == LXA_HTML_CALLBACK_FAILURE && base->error) {
-        errno = base->error;
+    }
+    if (result == LXA_HTML_CALLBACK_FAILURE && base.error) {
+        errno = base.error;
         return -1;
     }
     return html_status_error(status);
@@ -596,9 +603,8 @@ int bx_fetch_html_extract_links(const char* html_data, size_t len,
     lxa_span_t input = {(const uint8_t*)html_data, len};
     lxa_html_result_t result;
     lxa_status_t status;
-    HtmlBaseContext base = {.callback = base_cb, .userdata = userdata};
     lxa_html_extract_options_t options = {0};
-    if (source_encoding(input, &options) || source_first_base(&allocator, &limits, input, &base, &options))
+    if (source_prepare(&allocator, &limits, input, base_cb, userdata, &options))
         return -1;
     SourceExtract state = {.cb = cb, .userdata = userdata};
     status = lxa_html_extract_attributes(&allocator, &limits, input, &options,
@@ -619,9 +625,8 @@ char* bx_fetch_html_convert_links(const char* html_data, size_t len,
     limits.max_input_bytes = BX_FETCH_DOCUMENT_PARSE_MAX_BYTES;
     limits.max_nodes = 0;
     lxa_span_t input = {(const uint8_t*)html_data, len};
-    HtmlBaseContext base = {.callback = base_cb, .userdata = userdata};
     lxa_html_extract_options_t options = {0};
-    if (source_encoding(input, &options) || source_first_base(&allocator, &limits, input, &base, &options))
+    if (source_prepare(&allocator, &limits, input, base_cb, userdata, &options))
         return NULL;
     SourceRewrite state = {.cb = cb, .userdata = userdata, .reset_base = base_cb != NULL};
     SourceOutput output = {0};
