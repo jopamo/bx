@@ -328,7 +328,7 @@ nonsel:		/* Now parse the command */
 				errx(1,
 				"%lu: %s: unterminated substitute pattern", linenum, fname);
 
-			/* Compile RE with no case sensitivity temporarily */
+			/* compile_subst checks backreferences against this RE. */
 			if (*re == '\0')
 				cmd->u.s->re = NULL;
 			else
@@ -337,11 +337,11 @@ nonsel:		/* Now parse the command */
 			p = compile_subst(p, cmd->u.s);
 			p = compile_flags(p, cmd->u.s);
 
-			/* Recompile RE with case sensitivity from "I" flag if any */
-			if (*re == '\0')
-				cmd->u.s->re = NULL;
-			else
-				cmd->u.s->re = compile_re(re, cmd->u.s->icase);
+			if (cmd->u.s->re != NULL && cmd->u.s->icase) {
+				regfree(cmd->u.s->re);
+				free(cmd->u.s->re);
+				cmd->u.s->re = compile_re(re, 1);
+			}
 			EATSPACE();
 			if (*p == ';' || *p == '}') {
 				if (*p == ';') p++;
