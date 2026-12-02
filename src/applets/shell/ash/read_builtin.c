@@ -8,6 +8,7 @@
 #include "applets/shell/ash/diagnostic.h"
 #include "applets/shell/ash/field_split.h"
 #include "applets/shell/ash/read_builtin.h"
+#include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/traps.h"
 #include "applets/shell/ash/variables.h"
 #include "lib/text_buffer.h"
@@ -18,10 +19,16 @@ struct ash_read_line {
     struct bx_text_buffer quoted;
     const char* ifs;
     size_t ifs_length;
+    bool bash;
 };
 
 static bool ash_read_space(const struct ash_read_line* line, size_t position) {
-    return position < line->text.length && !line->quoted.data[position] && ash_ifs_whitespace(line->ifs, (unsigned char)line->text.data[position]);
+    if (position >= line->text.length || line->quoted.data[position])
+        return false;
+    unsigned char byte = (unsigned char)line->text.data[position];
+    if (line->bash && (byte == '\r' || byte == '\f' || byte == '\v'))
+        return strchr(line->ifs, byte) != NULL;
+    return ash_ifs_whitespace(line->ifs, byte);
 }
 
 static size_t ash_read_delimiter(const struct ash_read_line* line, size_t position) {
@@ -180,7 +187,10 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
         }
     }
     const char* current_ifs = ash_var_get(shell, "IFS");
-    struct ash_read_line line = {.ifs = current_ifs != NULL ? current_ifs : " \t\n"};
+    struct ash_read_line line = {
+        .ifs = current_ifs != NULL ? current_ifs : " \t\n",
+        .bash = ash_shell_policy_is_bash(&shell->policy),
+    };
     size_t count = command->word_count - index;
     char** values = calloc(count != 0u ? count : 1u, sizeof(*values));
     int status = 1;
@@ -215,9 +225,16 @@ int ash_read_builtin(struct ash_shell* shell, const struct ash_command* command)
     }
     for (size_t i = 0u; i < (count != 0u ? count : 1u); i++) {
         const char* name = count != 0u ? command->words[index + i] : "REPLY";
-        if ((!ash_var_builtin_assignment_allowed(shell, name, strlen(name)) ||
-             !ash_var_set_caller(shell, name, values[i], false)) && status == 0)
-            status = 1;
+        if (!ash_var_assign_builtin(shell, name, strlen(name), values[i])) {
+            if (line.bash) {
+                /* Failure binding REPLY or an intermediate name stops the
+                 * read with status 2. The final named assignment returns 1. */
+                status = count != 0u && i + 1u == count ? 1 : 2;
+                break;
+            }
+            if (status == 0)
+                status = 1;
+        }
     }
 done:
     bx_text_buffer_destroy(&line.text);
