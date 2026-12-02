@@ -419,34 +419,15 @@ static bool native_markdown_has_h1(NativeMarkdown* context, lxa_dom_ref_t node,
     return true;
 }
 
-static bool native_markdown_document_section(NativeMarkdown* context,
-                                             lxa_dom_ref_t root,
-                                             lxa_dom_ref_t candidate,
-                                             lxa_dom_ref_t* section) {
-    *section = (lxa_dom_ref_t){0};
-    if (!candidate.handle)
-        return true;
-    lxa_dom_ref_t parent, owner;
-    if (!native_markdown_status(lxa_dom_nodes_parent(context->nodes, candidate, &parent)))
-        return false;
+/* Search only direct children of the finished tree. Template contents and
+ * sections detached during parsing must not supply document metadata. */
+static bool markdown_find_child(NativeMarkdown* context, lxa_dom_ref_t parent,
+                                const char* tag, const char* attribute, lxa_dom_ref_t* found) {
+    *found = (lxa_dom_ref_t){0};
     if (!parent.handle)
         return true;
-    if (!native_markdown_status(lxa_dom_nodes_parent(context->nodes, parent, &owner)))
-        return false;
-    if (owner.handle == root.handle)
-        *section = candidate;
-    return true;
-}
-
-static bool native_markdown_find_head_element(NativeMarkdown* context,
-                                               lxa_dom_ref_t head,
-                                               const char* tag, const char* attribute,
-                                               lxa_dom_ref_t* found) {
-    *found = (lxa_dom_ref_t){0};
-    if (!head.handle)
-        return true;
     lxa_dom_ref_t node;
-    if (!native_markdown_status(lxa_dom_nodes_first_child(context->nodes, head, &node)))
+    if (!native_markdown_status(lxa_dom_nodes_first_child(context->nodes, parent, &node)))
         return false;
     while (node.handle) {
         lxa_dom_kind_t kind;
@@ -1115,19 +1096,18 @@ char* bx_fetch_html_to_markdown(const char* base_url, const char* html_data,
     };
     char* document_base = NULL;
     lxa_dom_ref_t root = lxa_html_document_root(document);
-    lxa_dom_ref_t head = {0}, body = {0};
-    bool ready = native_markdown_document_section(&context, root,
-        lxa_html_document_body(document), &body);
+    lxa_dom_ref_t html, head, body;
+    bool ready = markdown_find_child(&context, root, "html", NULL, &html)
+        && markdown_find_child(&context, html, "body", NULL, &body);
     if (ready && !body.handle) {
         errno = EINVAL;
         ready = false;
     }
     if (ready)
-        ready = native_markdown_document_section(&context, root,
-            lxa_html_document_head(document), &head);
+        ready = markdown_find_child(&context, html, "head", NULL, &head);
     if (ready && absolute_links && base_url) {
         lxa_dom_ref_t base;
-        ready = native_markdown_find_head_element(&context,
+        ready = markdown_find_child(&context,
             head, "base", "href", &base);
         if (ready && base.handle) {
             lxa_span_t href;
@@ -1156,7 +1136,7 @@ char* bx_fetch_html_to_markdown(const char* base_url, const char* html_data,
         && native_markdown_has_h1(&context, body, 0, &has_h1, &(bool){false});
     if (rendered && !has_h1 && !context.lore) {
         lxa_dom_ref_t title;
-        rendered = native_markdown_find_head_element(&context,
+        rendered = markdown_find_child(&context,
             head, "title", NULL, &title)
             && (!title.handle || native_markdown_heading(&context, title, 0, 1u));
     }
