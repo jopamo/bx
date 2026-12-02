@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "applets/shell/ash/ast.h"
@@ -17,6 +18,7 @@
 #include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/traps.h"
 #include "applets/shell/ash/variables.h"
+#include "bx/diag.h"
 #include "lib/text_buffer.h"
 #include "lib/fd_ops.h"
 
@@ -422,6 +424,65 @@ FILE* ash_input_open_script(const char* path) {
         errno = error;
     }
     return stream;
+}
+
+/* Bash samples the first line, or two lines when the file starts with #!.
+ * This is a bounded format check, not validation of the entire script. */
+static bool ash_binary_prefix(const unsigned char* sample, size_t n) {
+    if (n >= 4 && memcmp(sample, "\177ELF", 4) == 0)
+        return true;
+    unsigned lines = n >= 2 && sample[0] == '#' && sample[1] == '!' ? 2 : 1;
+    for (size_t i = 0; i < n; ++i) {
+        if (sample[i] == '\0')
+            return true;
+        if (sample[i] == '\n' && --lines == 0)
+            break;
+    }
+    return false;
+}
+
+int ash_input_open_main_script(struct ash_shell* shell, const char* path, FILE** stream) {
+    *stream = ash_input_open_script(path);
+    bool bash = ash_shell_policy_is_bash(&shell->policy);
+    if (*stream == NULL) {
+        int error = errno;
+        ash_exec_error(shell, path, error);
+        if (bash)
+            return error == ENOENT ? 127 : 126;
+        return (error == ENOENT || error == ENOTDIR) && ash_shell_policy_noninteractive_posix(&shell->policy, false) ? 127 : 1;
+    }
+    if (!bash)
+        return 0;
+
+    int fd = fileno(*stream);
+    struct stat st;
+    const char* problem;
+    if (fstat(fd, &st) != 0)
+        problem = bx_strerror(errno);
+    else if (S_ISDIR(st.st_mode))
+        problem = bx_strerror(EISDIR);
+    else if (S_ISREG(st.st_mode)) {
+        unsigned char sample[80];
+        ssize_t n;
+        do {
+            n = pread(fd, sample, sizeof(sample), 0);
+        } while (n < 0 && errno == EINTR);
+        if (n < 0 && errno != ESPIPE)
+            problem = bx_strerror(errno);
+        else if (n > 0 && ash_binary_prefix(sample, (size_t)n))
+            problem = "cannot execute binary file";
+        else
+            return 0;
+    }
+    else
+        return 0; /* Don't consume bytes from a FIFO, terminal or device. */
+
+    /* At this point Bash identifies the opened script as both the diagnostic
+     * source and the rejected operand. No parser frame has been pushed. */
+    fprintf(stderr, "%s: %s: %s\n", path, path, problem);
+    fclose(*stream);
+    *stream = NULL;
+    return 126;
 }
 
 int ash_input_execute_stream(

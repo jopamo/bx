@@ -3617,12 +3617,10 @@ static int ash_run_invocation(const struct ash_invocation* invocation, const str
     }
     else if (startup == ASH_STARTUP_CONTINUE &&
              invocation->input == ASH_STARTUP_SCRIPT_FILE) {
-        FILE* script = ash_input_open_script(invocation->script_path);
-        if (script == NULL) {
-            int error = errno;
-            bool not_found = (error == ENOENT || error == ENOTDIR) && ash_shell_policy_noninteractive_posix(&shell.policy, false);
-            ash_exec_error(&shell, invocation->script_path, error);
-            status = ash_finish_execution(&shell, not_found ? 127 : 1);
+        FILE* script;
+        status = ash_input_open_main_script(&shell, invocation->script_path, &script);
+        if (status != 0) {
+            status = ash_finish_execution(&shell, status);
             ash_shell_context_release_owned(&shell);
             return status;
         }
