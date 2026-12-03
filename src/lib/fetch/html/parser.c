@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "lib/fetch/html.h"
 #include "lib/text_buffer.h"
+#include <liblexa/html_rewrite.h>
+#include <liblexa2/html_source.h>
 #include <ctype.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -401,11 +403,9 @@ int bx_fetch_css_extract_links(const char* css_data, size_t len, BxFetchLinkCall
 typedef struct {
     BxFetchHtmlBaseCallback callback;
     void* userdata;
-    bool seen;
+    const lxa_encoding_t* encoding;
     int error;
 } HtmlBaseContext;
-
-#include <liblexa/html_rewrite.h>
 
 typedef struct {
     char* data;
@@ -432,13 +432,13 @@ typedef struct {
 
 static lxa_status_t source_base(void* context, const lxa_html_source_attribute_t* event) {
     HtmlBaseContext* state = context;
-    if (state->seen)
+    if (state->encoding)
         return LXA_OK;
     char* url = strndup(event->value.data ? (const char*)event->value.data : "",
                        event->value.length);
     if (!url)
         return LXA_ERROR_NO_MEMORY;
-    state->seen = true;
+    state->encoding = event->encoding;
     int result = state->callback(state->userdata, url);
     free(url);
     if (!result)
@@ -474,21 +474,57 @@ static const lxa_html_source_target_t link_targets[] = {
     {{NULL, 0}, {(const uint8_t*)"src", 3}}
 };
 
-static int source_first_base(const lxa_allocator_t* allocator,
-                             const lxa_limits_t* limits, lxa_span_t input,
-                             HtmlBaseContext* base) {
-    if (!base->callback)
+/* A BOM settles the decoder for both passes. Without one, only the
+ * tree-controlled parse can confirm a declaration; leave selection automatic. */
+static int source_encoding(lxa_span_t input, lxa_html_extract_options_t* options) {
+    lxa2_html_source source;
+    lxa2_status status = lxa2_html_source_open_bom((lxa2_span){input.data, input.length},
+                                                   BX_FETCH_DOCUMENT_PARSE_MAX_BYTES, &source);
+    if (status == LXA2_UNSUPPORTED)
+        return 0;
+    if (status != LXA2_OK) {
+        errno = status == LXA2_LIMIT ? EFBIG : EINVAL;
+        return -1;
+    }
+    const char* label;
+    switch (source.encoding) {
+        case LXA2_SOURCE_UTF8: label = "utf-8"; break;
+        case LXA2_SOURCE_UTF16LE: label = "utf-16le"; break;
+        case LXA2_SOURCE_UTF16BE: label = "utf-16be"; break;
+        default: errno = EINVAL; return -1;
+    }
+    options->encoding = lxa_encoding_lookup((lxa_span_t){(const uint8_t*)label, strlen(label)});
+    if (!options->encoding) {
+        errno = EINVAL;
+        return -1;
+    }
+    options->prefix_length = source.encoding == LXA2_SOURCE_UTF8 ? 3 : 2;
+    return 0;
+}
+
+static int source_prepare(const lxa_allocator_t* allocator, const lxa_limits_t* limits,
+                          lxa_span_t input, BxFetchHtmlBaseCallback callback, void* userdata,
+                          lxa_html_extract_options_t* options) {
+    if (source_encoding(input, options))
+        return -1;
+    if (!callback)
         return 0;
     const lxa_html_source_target_t target = {
         {(const uint8_t*)"base", 4}, {(const uint8_t*)"href", 4}
     };
+    HtmlBaseContext base = {.callback = callback, .userdata = userdata};
     lxa_html_result_t result;
-    lxa_status_t status = lxa_html_extract_attributes(allocator, limits, input, NULL,
-        &target, 1, source_base, base, &result, NULL);
-    if (status == LXA_OK)
+    lxa_status_t status = lxa_html_extract_attributes(allocator, limits, input, options,
+        &target, 1, source_base, &base, &result, NULL);
+    if (status == LXA_OK) {
+        /* Event spans expire in the callback; the final encoding identity does not.
+         * Keep the original BOM prefix, and leave automatic selection alone on a miss. */
+        if (base.encoding)
+            options->encoding = base.encoding;
         return 0;
-    if (result == LXA_HTML_CALLBACK_FAILURE && base->error) {
-        errno = base->error;
+    }
+    if (result == LXA_HTML_CALLBACK_FAILURE && base.error) {
+        errno = base.error;
         return -1;
     }
     return html_status_error(status);
@@ -567,11 +603,11 @@ int bx_fetch_html_extract_links(const char* html_data, size_t len,
     lxa_span_t input = {(const uint8_t*)html_data, len};
     lxa_html_result_t result;
     lxa_status_t status;
-    HtmlBaseContext base = {.callback = base_cb, .userdata = userdata};
-    if (source_first_base(&allocator, &limits, input, &base))
+    lxa_html_extract_options_t options = {0};
+    if (source_prepare(&allocator, &limits, input, base_cb, userdata, &options))
         return -1;
     SourceExtract state = {.cb = cb, .userdata = userdata};
-    status = lxa_html_extract_attributes(&allocator, &limits, input, NULL,
+    status = lxa_html_extract_attributes(&allocator, &limits, input, &options,
         link_targets, 2, source_link, &state, &result, NULL);
     return status == LXA_OK ? 0 : html_status_error(status);
 }
@@ -589,14 +625,14 @@ char* bx_fetch_html_convert_links(const char* html_data, size_t len,
     limits.max_input_bytes = BX_FETCH_DOCUMENT_PARSE_MAX_BYTES;
     limits.max_nodes = 0;
     lxa_span_t input = {(const uint8_t*)html_data, len};
-    HtmlBaseContext base = {.callback = base_cb, .userdata = userdata};
-    if (source_first_base(&allocator, &limits, input, &base))
+    lxa_html_extract_options_t options = {0};
+    if (source_prepare(&allocator, &limits, input, base_cb, userdata, &options))
         return NULL;
     SourceRewrite state = {.cb = cb, .userdata = userdata, .reset_base = base_cb != NULL};
     SourceOutput output = {0};
     lxa_html_result_t result;
     errno = 0;
-    lxa_status_t status = lxa_html_rewrite_attributes(&allocator, &limits, input, NULL,
+    lxa_status_t status = lxa_html_rewrite_attributes(&allocator, &limits, input, &options,
         link_targets, 2, source_rewrite, &state, source_write, &output, &result, NULL);
     free(state.pending);
     if (status != LXA_OK) {
