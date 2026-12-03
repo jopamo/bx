@@ -3,8 +3,8 @@
 
 #include <stdbool.h>
 
-#include <liblexa/dom.h>
+#include "lib/fetch/html/markdown_tree.h"
 
 bool bx_fetch_lore_markdown_url_matches(const char* base_url);
-lxa_status_t bx_fetch_lore_markdown_skip_node(lxa_dom_nodes_t* nodes, lxa_dom_ref_t node, bool* after_reply, bool* skip);
+lxa2_status bx_fetch_lore_markdown_skip_node(const lxa2_dom* nodes, MdNode node, bool* after_reply, bool* skip);
 #endif

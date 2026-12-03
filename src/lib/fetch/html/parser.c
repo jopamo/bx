@@ -1,7 +1,6 @@
 #define _GNU_SOURCE
 #include "lib/fetch/html.h"
 #include "lib/text_buffer.h"
-#include <liblexa/html_rewrite.h>
 #include <liblexa2/html_source.h>
 #include <ctype.h>
 #include <errno.h>
@@ -400,253 +399,161 @@ int bx_fetch_css_extract_links(const char* css_data, size_t len, BxFetchLinkCall
     return 0;
 }
 
-typedef struct {
-    BxFetchHtmlBaseCallback callback;
-    void* userdata;
-    const lxa_encoding_t* encoding;
-    int error;
-} HtmlBaseContext;
+/* HTML and body occupy the other two slots in bx's 4096-element limit. */
+#define HTML_STACK_SIZE 4094u
 
 typedef struct {
-    char* data;
-    size_t length;
-    size_t capacity;
-} SourceOutput;
+    BxFetchHtmlBaseCallback base;
+    BxFetchHtmlLinkCallback link;
+    BxFetchLinkRewriteCallback rewrite;
+    void* context;
+    bool base_seen;
+    bool reset_base;
+    lxa2_html_source cursor;
+    size_t copied;
+    struct bx_text_buffer output;
+} HtmlVisit;
 
-static bool html_name_equals(lxa_span_t name, const char* expected) {
-    size_t length = strlen(expected);
-    return name.length == length && memcmp(name.data, expected, length) == 0;
+static bool html_name(lxa2_span span, const char* name) {
+    return span.size == strlen(name) && !memcmp(span.data, name, span.size);
 }
 
-static int html_status_error(lxa_status_t status) {
-    errno = status == LXA_ERROR_NO_MEMORY ? ENOMEM :
-            status == LXA_ERROR_LIMIT || status == LXA_ERROR_OVERFLOW ? EFBIG :
-            status == LXA_ERROR_ENTROPY ? EIO : EINVAL;
+static int html_error(lxa2_status st) {
+    errno = st == LXA2_LIMIT ? EFBIG : st == LXA2_NOMEM ? ENOMEM :
+            st == LXA2_CANCELLED ? ECANCELED : st == LXA2_UNSUPPORTED ? ENOTSUP : EINVAL;
     return -1;
 }
 
-typedef struct {
-    BxFetchHtmlLinkCallback cb;
-    void* userdata;
-} SourceExtract;
-
-static lxa_status_t source_base(void* context, const lxa_html_source_attribute_t* event) {
-    HtmlBaseContext* state = context;
-    if (state->encoding)
-        return LXA_OK;
-    char* url = strndup(event->value.data ? (const char*)event->value.data : "",
-                       event->value.length);
-    if (!url)
-        return LXA_ERROR_NO_MEMORY;
-    state->encoding = event->encoding;
-    int result = state->callback(state->userdata, url);
-    free(url);
-    if (!result)
-        return LXA_OK;
-    state->error = ECANCELED;
-    return LXA_ERROR_ARGUMENT;
+static lxa2_status append_output(HtmlVisit* visit, const char* data, size_t size) {
+    if (size > BX_FETCH_DOCUMENT_PARSE_MAX_BYTES - visit->output.length) return LXA2_LIMIT;
+    return bx_text_buffer_append_span(&visit->output, data, size) ? LXA2_OK : LXA2_NOMEM;
 }
 
-static lxa_status_t source_link(void* context, const lxa_html_source_attribute_t* event) {
-    if (html_name_equals(event->tag, "base"))
-        return LXA_OK;
-    SourceExtract* state = context;
-    char* url = strndup(event->value.data ? (const char*)event->value.data : "",
-                       event->value.length);
-    if (!url)
-        return LXA_ERROR_NO_MEMORY;
-    state->cb(state->userdata, url,
-              html_name_equals(event->tag, "a") && html_name_equals(event->name, "href")
-                  ? BX_FETCH_HTML_LINK_NAVIGATION : BX_FETCH_HTML_LINK_REQUISITE);
-    free(url);
-    return LXA_OK;
-}
-
-typedef struct {
-    BxFetchLinkRewriteCallback cb;
-    void* userdata;
-    bool reset_base;
-    char* pending;
-} SourceRewrite;
-
-static const lxa_html_source_target_t link_targets[] = {
-    {{NULL, 0}, {(const uint8_t*)"href", 4}},
-    {{NULL, 0}, {(const uint8_t*)"src", 3}}
-};
-
-/* A BOM settles the decoder for both passes. Without one, only the
- * tree-controlled parse can confirm a declaration; leave selection automatic. */
-static int source_encoding(lxa_span_t input, lxa_html_extract_options_t* options) {
-    lxa2_html_source source;
-    lxa2_status status = lxa2_html_source_open_bom((lxa2_span){input.data, input.length},
-                                                   BX_FETCH_DOCUMENT_PARSE_MAX_BYTES, &source);
-    if (status == LXA2_UNSUPPORTED)
-        return 0;
-    if (status != LXA2_OK) {
-        errno = status == LXA2_LIMIT ? EFBIG : EINVAL;
-        return -1;
-    }
-    const char* label;
-    switch (source.encoding) {
-        case LXA2_SOURCE_UTF8: label = "utf-8"; break;
-        case LXA2_SOURCE_UTF16LE: label = "utf-16le"; break;
-        case LXA2_SOURCE_UTF16BE: label = "utf-16be"; break;
-        default: errno = EINVAL; return -1;
-    }
-    options->encoding = lxa_encoding_lookup((lxa_span_t){(const uint8_t*)label, strlen(label)});
-    if (!options->encoding) {
-        errno = EINVAL;
-        return -1;
-    }
-    options->prefix_length = source.encoding == LXA2_SOURCE_UTF8 ? 3 : 2;
-    return 0;
-}
-
-static int source_prepare(const lxa_allocator_t* allocator, const lxa_limits_t* limits,
-                          lxa_span_t input, BxFetchHtmlBaseCallback callback, void* userdata,
-                          lxa_html_extract_options_t* options) {
-    if (source_encoding(input, options))
-        return -1;
-    if (!callback)
-        return 0;
-    const lxa_html_source_target_t target = {
-        {(const uint8_t*)"base", 4}, {(const uint8_t*)"href", 4}
-    };
-    HtmlBaseContext base = {.callback = callback, .userdata = userdata};
-    lxa_html_result_t result;
-    lxa_status_t status = lxa_html_extract_attributes(allocator, limits, input, options,
-        &target, 1, source_base, &base, &result, NULL);
-    if (status == LXA_OK) {
-        /* Event spans expire in the callback; the final encoding identity does not.
-         * Keep the original BOM prefix, and leave automatic selection alone on a miss. */
-        if (base.encoding)
-            options->encoding = base.encoding;
-        return 0;
-    }
-    if (result == LXA_HTML_CALLBACK_FAILURE && base.error) {
-        errno = base.error;
-        return -1;
-    }
-    return html_status_error(status);
-}
-
-static lxa_status_t source_rewrite(void* context,
-                                   const lxa_html_source_attribute_t* event,
-                                   lxa_html_source_replacement_t* replacement) {
-    SourceRewrite* state = context;
-    /* The preceding replacement has been consumed before this decision. */
-    free(state->pending);
-    state->pending = NULL;
-    if (html_name_equals(event->tag, "base")) {
-        if (state->reset_base && html_name_equals(event->name, "href")) {
-            replacement->replace = true;
-            replacement->value = (lxa_span_t){(const uint8_t*)"./", 2};
+/* Emit only representable replacements. ASCII is common to the supported
+ * legacy encodings; never splice UTF-8 bytes into one of those documents. */
+static lxa2_status write_ascii(HtmlVisit* v, const char* data, size_t size) {
+    bool be = v->cursor.encoding == LXA2_SOURCE_UTF16BE;
+    if (!be && v->cursor.encoding != LXA2_SOURCE_UTF16LE) return append_output(v, data, size);
+    char units[128];
+    while (size) {
+        size_t n = size > sizeof(units)/2 ? sizeof(units)/2 : size;
+        for (size_t i = 0; i < n; ++i) {
+            units[i*2 + be] = data[i];
+            units[i*2 + !be] = 0;
         }
-        return LXA_OK;
+        lxa2_status st = append_output(v, units, n*2);
+        if (st != LXA2_OK) return st;
+        size -= n;
+        data += n;
     }
-    char* url = strndup(event->value.data ? (const char*)event->value.data : "",
-                       event->value.length);
-    if (!url)
-        return LXA_ERROR_NO_MEMORY;
-    state->pending = state->cb(state->userdata, url);
-    free(url);
-    if (state->pending) {
-        replacement->replace = true;
-        replacement->value = (lxa_span_t){(const uint8_t*)state->pending,
-                                         strlen(state->pending)};
-    }
-    return LXA_OK;
+    return LXA2_OK;
 }
 
-static lxa_write_result_t source_write(void* context, lxa_span_t bytes) {
-    SourceOutput* out = context;
-    lxa_write_result_t result = {0};
-    if (bytes.length > BX_FETCH_DOCUMENT_PARSE_MAX_BYTES - out->length) {
-        errno = EFBIG;
-        result.status = LXA_ERROR_LIMIT;
-        return result;
+static lxa2_status replace_attribute(HtmlVisit* v, const lxa2_html_attr* attr, const char* value) {
+    size_t begin, end;
+    lxa2_status st = lxa2_html_source_locate(&v->cursor, attr->begin, &begin);
+    if (st == LXA2_OK) st = lxa2_html_source_locate(&v->cursor, attr->end, &end);
+    if (st != LXA2_OK) return st;
+    if (begin < v->copied || end < begin) return LXA2_STATE;
+    st = append_output(v, (const char*)v->cursor.input.data + v->copied, begin - v->copied);
+    if (st == LXA2_OK) st = write_ascii(v, (const char*)attr->name.data, attr->name.size);
+    if (st == LXA2_OK) st = write_ascii(v, "=\"", 2);
+    while (st == LXA2_OK && *value) {
+        size_t n = strcspn(value, "<&\"\r\n");
+        for (size_t i = 0; i < n; ++i)
+            if ((unsigned char)value[i] >= 128) return LXA2_UNSUPPORTED;
+        st = write_ascii(v, value, n);
+        value += n;
+        if (!*value || st != LXA2_OK) break;
+        const char* escape = *value == '<' ? "&lt;" : *value == '&' ? "&amp;" :
+                             *value == '"' ? "&quot;" : *value == '\r' ? "&#xd;" : "&#xa;";
+        st = write_ascii(v, escape, strlen(escape));
+        ++value;
     }
-    size_t required = out->length + bytes.length + 1u;
-    if (required > out->capacity) {
-        size_t capacity = out->capacity ? out->capacity : 4096u;
-        while (capacity < required)
-            capacity = capacity > (BX_FETCH_DOCUMENT_PARSE_MAX_BYTES + 1u) / 2u
-                ? BX_FETCH_DOCUMENT_PARSE_MAX_BYTES + 1u : capacity * 2u;
-        char* grown = realloc(out->data, capacity);
-        if (!grown) {
-            errno = ENOMEM;
-            result.status = LXA_ERROR_NO_MEMORY;
-            return result;
+    if (st == LXA2_OK) st = write_ascii(v, "\"", 1);
+    v->copied = end;
+    return st;
+}
+
+static lxa2_status visit_attributes(void* context, lxa2_span tag,
+                                    const lxa2_html_attr* attrs, size_t count) {
+    HtmlVisit* v = context;
+    bool base = html_name(tag, "base");
+    for (size_t i = 0; i < count; ++i) {
+        const lxa2_html_attr* a = &attrs[i];
+        bool href = html_name(a->name, "href");
+        if (!href && (base || !html_name(a->name, "src"))) continue;
+        if (base && v->reset_base && v->rewrite) {
+            lxa2_status st = replace_attribute(v, a, "./");
+            if (st != LXA2_OK) return st;
+            continue;
         }
-        out->data = grown;
-        out->capacity = capacity;
+        if (base ? (!v->base || v->base_seen) : (!v->link && !v->rewrite)) continue;
+        char* url = strndup(a->value.size ? (const char*)a->value.data : "", a->value.size);
+        if (!url) return LXA2_NOMEM;
+        lxa2_status st = LXA2_OK;
+        if (base) {
+            v->base_seen = true;
+            if (v->base(v->context, url)) st = LXA2_CANCELLED;
+        } else if (v->link) {
+            v->link(v->context, url, href && html_name(tag, "a") ? BX_FETCH_HTML_LINK_NAVIGATION : BX_FETCH_HTML_LINK_REQUISITE);
+        } else {
+            char* replacement = v->rewrite(v->context, url);
+            if (replacement) st = replace_attribute(v, a, replacement);
+            free(replacement);
+        }
+        free(url);
+        if (st != LXA2_OK) return st;
     }
-    if (bytes.length)
-        memcpy(out->data + out->length, bytes.data, bytes.length);
-    out->length += bytes.length;
-    out->data[out->length] = '\0';
-    result.consumed = bytes.length;
-    result.status = LXA_OK;
-    return result;
+    return LXA2_OK;
 }
 
-int bx_fetch_html_extract_links(const char* html_data, size_t len,
-                                BxFetchHtmlLinkCallback cb, void* userdata,
-                                BxFetchHtmlBaseCallback base_cb) {
-    if (!cb) errno = EINVAL;
-    if (!cb || !document_parser_input_valid(html_data, len))
-        return -1;
-    lxa_allocator_t allocator = lxa_allocator_default();
-    lxa_limits_t limits = lxa_limits_default();
-    limits.max_input_bytes = BX_FETCH_DOCUMENT_PARSE_MAX_BYTES;
-    limits.max_nodes = 0;
-    lxa_span_t input = {(const uint8_t*)html_data, len};
-    lxa_html_result_t result;
-    lxa_status_t status;
-    lxa_html_extract_options_t options = {0};
-    if (source_prepare(&allocator, &limits, input, base_cb, userdata, &options))
-        return -1;
-    SourceExtract state = {.cb = cb, .userdata = userdata};
-    status = lxa_html_extract_attributes(&allocator, &limits, input, &options,
-        link_targets, 2, source_link, &state, &result, NULL);
-    return status == LXA_OK ? 0 : html_status_error(status);
+static lxa2_status select_and_visit(const char* data, size_t len, unsigned char* stack, HtmlVisit* v) {
+    size_t cap = BX_FETCH_DOCUMENT_PARSE_MAX_BYTES;
+    uint64_t work = UINT64_C(1000000) + UINT64_C(128) * len;
+    return lxa2_html_source_extract_body_work((lxa2_span){(const uint8_t*)data, len}, cap, cap, cap,
+        stack, HTML_STACK_SIZE, work, visit_attributes, v, &v->cursor);
 }
 
-char* bx_fetch_html_convert_links(const char* html_data, size_t len,
-                                  BxFetchLinkRewriteCallback cb, void* userdata,
-                                  BxFetchHtmlBaseCallback base_cb, size_t* output_len) {
-    if (output_len)
-        *output_len = 0;
-    if (!cb) errno = EINVAL;
-    if (!cb || !document_parser_input_valid(html_data, len))
-        return NULL;
-    lxa_allocator_t allocator = lxa_allocator_default();
-    lxa_limits_t limits = lxa_limits_default();
-    limits.max_input_bytes = BX_FETCH_DOCUMENT_PARSE_MAX_BYTES;
-    limits.max_nodes = 0;
-    lxa_span_t input = {(const uint8_t*)html_data, len};
-    lxa_html_extract_options_t options = {0};
-    if (source_prepare(&allocator, &limits, input, base_cb, userdata, &options))
-        return NULL;
-    SourceRewrite state = {.cb = cb, .userdata = userdata, .reset_base = base_cb != NULL};
-    SourceOutput output = {0};
-    lxa_html_result_t result;
-    errno = 0;
-    lxa_status_t status = lxa_html_rewrite_attributes(&allocator, &limits, input, &options,
-        link_targets, 2, source_rewrite, &state, source_write, &output, &result, NULL);
-    free(state.pending);
-    if (status != LXA_OK) {
-        html_status_error(status);
-        free(output.data);
+int bx_fetch_html_extract_links(const char* data, size_t len, BxFetchHtmlLinkCallback cb,
+                                void* userdata, BxFetchHtmlBaseCallback base_cb) {
+    if (!cb) return html_error(LXA2_ARGUMENT);
+    if (!document_parser_input_valid(data, len)) return -1;
+    unsigned char stack[HTML_STACK_SIZE];
+    HtmlVisit v = {.link = base_cb ? NULL : cb, .base = base_cb, .context = userdata};
+    lxa2_status st = select_and_visit(data, len, stack, &v);
+    if (st == LXA2_OK && base_cb) {
+        v.link = cb;
+        v.base = NULL;
+        size_t cap = BX_FETCH_DOCUMENT_PARSE_MAX_BYTES;
+        st = lxa2_html_source_visit_body(&v.cursor, cap, cap, stack, sizeof(stack), visit_attributes, &v);
+    }
+    return st == LXA2_OK ? 0 : html_error(st);
+}
+
+char* bx_fetch_html_convert_links(const char* data, size_t len, BxFetchLinkRewriteCallback cb,
+                                  void* userdata, BxFetchHtmlBaseCallback base_cb, size_t* output_len) {
+    if (output_len) *output_len = 0;
+    if (!cb) { errno = EINVAL; return NULL; }
+    if (!document_parser_input_valid(data, len)) return NULL;
+    unsigned char stack[HTML_STACK_SIZE];
+    HtmlVisit v = {.base = base_cb, .context = userdata};
+    lxa2_status st = select_and_visit(data, len, stack, &v);
+    if (st == LXA2_OK) {
+        size_t cap = BX_FETCH_DOCUMENT_PARSE_MAX_BYTES;
+        v.base = NULL;
+        v.reset_base = base_cb != NULL;
+        v.rewrite = cb;
+        /* Offset translation advances v.cursor, not the tokenizer's replay cursor. */
+        lxa2_html_source source = v.cursor;
+        st = lxa2_html_source_visit_body(&source, cap, cap, stack, sizeof(stack), visit_attributes, &v);
+    }
+    if (st == LXA2_OK) st = append_output(&v, data + v.copied, len - v.copied);
+    if (st != LXA2_OK) {
+        bx_text_buffer_destroy(&v.output);
+        html_error(st);
         return NULL;
     }
-    if (!output.data)
-        output.data = strdup("");
-    if (!output.data) {
-        errno = ENOMEM;
-        return NULL;
-    }
-    if (output_len)
-        *output_len = output.length;
-    return output.data;
+    if (output_len) *output_len = v.output.length;
+    return bx_text_buffer_take(&v.output);
 }

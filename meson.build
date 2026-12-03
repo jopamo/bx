@@ -239,12 +239,6 @@ fetch_enabled = get_option('fetch')
 if fetch_enabled
   libcurl_dep = dependency('libcurl', static : use_static_binary)
   fetch_html_source_dep = dependency('liblexa2', version : '>=0.2.0', static : use_static_binary)
-  fetch_native_html_dep = dependency(
-    'liblexa-html-candidate',
-    version : '>=0.1.0',
-    required : true,
-    static : use_static_binary,
-  )
 endif
 
 if host_machine.system() != 'linux'
@@ -1706,7 +1700,7 @@ if fetch_enabled
     'src/lib/fetch/util/timestamp_policy.c',
   )
 
-  bx_fetch_core_deps = [libcurl_dep, bx_markdown_dep, fetch_native_html_dep, fetch_html_source_dep]
+  bx_fetch_core_deps = [libcurl_dep, bx_markdown_dep, fetch_html_source_dep]
 
   # Private fetch mechanics shared by the Wget and Mira policy frontends.
   bx_fetch_core_lib = static_library(

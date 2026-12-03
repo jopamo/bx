@@ -27,7 +27,7 @@ option(
   'fetch',
   type : 'boolean',
   value : true,
-  description : 'Build the Mira/Wget fetch core and link libcurl/liblexa; disabling removes those applets from dispatch'
+  description : 'Build the Mira/Wget fetch core and link libcurl/liblexa2; disabling removes those applets from dispatch'
 )
 option(
   'multicall_install_mode',

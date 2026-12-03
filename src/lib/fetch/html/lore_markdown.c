@@ -22,125 +22,77 @@ bool bx_fetch_lore_markdown_url_matches(const char* base_url) {
     return strncasecmp(authority, host, host_length) == 0 && (authority[host_length] == '\0' || authority[host_length] == '/' || authority[host_length] == '?' || authority[host_length] == '#');
 }
 
-static bool lore_text_starts_with(lxa_span_t text, const char* prefix) {
+static bool lore_text_starts_with(lxa2_span text, const char* prefix) {
     size_t start = 0;
-    while (start < text.length && isspace((unsigned char)text.data[start]))
+    while (start < text.size && isspace((unsigned char)text.data[start]))
         start++;
     size_t length = strlen(prefix);
-    return text.length - start >= length && memcmp(text.data + start, prefix, length) == 0;
+    return text.size - start >= length && memcmp(text.data + start, prefix, length) == 0;
 }
 
-static lxa_status_t lore_attribute(lxa_dom_nodes_t* nodes, lxa_dom_ref_t element,
-                                   const char* name, lxa_span_t* value) {
-    lxa_dom_ref_t attribute;
-    lxa_span_t key, lookup = {(const uint8_t*)name, strlen(name)};
-    *value = (lxa_span_t){0};
-    lxa_status_t status = lxa_dom_nodes_find_attribute(nodes, element, lookup, &attribute);
-    if (status != LXA_OK || !attribute.handle)
-        return status;
-    return lxa_dom_nodes_attribute_read(nodes, attribute, &key, value);
+static bool lore_is_tag(MdNode node, const char* name) {
+    return node.view.kind == LXA2_ELEMENT && node.view.data.size == strlen(name) &&
+           !memcmp(node.view.data.data, name, node.view.data.size);
 }
 
-static lxa_status_t lore_is_tag(lxa_dom_nodes_t* nodes, lxa_dom_ref_t node,
-                                const char* tag, bool* matches) {
-    lxa_dom_kind_t kind;
-    lxa_status_t status = lxa_dom_nodes_kind(nodes, node, &kind);
-    if (status != LXA_OK)
-        return status;
-    *matches = false;
-    if (kind != LXA_DOM_KIND_ELEMENT)
-        return LXA_OK;
-    lxa_span_t name;
-    status = lxa_dom_nodes_element_name(nodes, node, &name);
-    if (status == LXA_OK)
-        *matches = name.length == strlen(tag) && memcmp(name.data, tag, name.length) == 0;
-    return status;
-}
-
-static lxa_status_t lore_pre_is_junk(lxa_dom_nodes_t* nodes, lxa_dom_ref_t node,
+static lxa2_status lore_pre_is_junk(const lxa2_dom* nodes, MdNode node,
                                      bool* skip, bool* reply_marker) {
     *reply_marker = false;
-    lxa_status_t status = lore_is_tag(nodes, node, "pre", skip);
-    if (status != LXA_OK || !*skip)
-        return status;
-    lxa_span_t id;
-    status = lore_attribute(nodes, node, "id", &id);
-    if (status != LXA_OK)
-        return status;
-    if (id.length == 1 && id.data[0] == 'R') {
+    *skip = lore_is_tag(node, "pre");
+    if (!*skip) return LXA2_OK;
+    lxa2_attr id;
+    lxa2_status status = md_attribute(nodes, node, "id", &id);
+    if (status != LXA2_OK) return status;
+    if (id.value.size == 1 && id.value.data[0] == 'R') {
         *reply_marker = true;
-        return LXA_OK;
+        return LXA2_OK;
     }
-    lxa_allocator_t allocator = lxa_allocator_default();
-    lxa_buffer_t text;
-    status = lxa_buffer_init(&text, &allocator);
-    if (status != LXA_OK)
-        return status;
-    status = lxa_dom_nodes_text_content(nodes, node, &text, BX_FETCH_DOCUMENT_PARSE_MAX_BYTES);
-    *skip = status == LXA_OK && lore_text_starts_with((lxa_span_t){text.data, text.length},
+    struct bx_text_buffer text = {0};
+    status = md_text(nodes, node, &text, BX_FETCH_DOCUMENT_PARSE_MAX_BYTES);
+    *skip = status == LXA2_OK && lore_text_starts_with((lxa2_span){(const uint8_t*)text.data, text.length},
                                                       "This is a public inbox, see");
-    lxa_buffer_destroy(&text);
+    bx_text_buffer_destroy(&text);
     return status;
 }
 
-lxa_status_t bx_fetch_lore_markdown_skip_node(lxa_dom_nodes_t* nodes,
-                                               lxa_dom_ref_t node, bool* after_reply, bool* skip) {
+lxa2_status bx_fetch_lore_markdown_skip_node(const lxa2_dom* nodes,
+                                               MdNode node, bool* after_reply, bool* skip) {
     if (!nodes || !after_reply || !skip)
-        return LXA_ERROR_ARGUMENT;
+        return LXA2_ARGUMENT;
     *skip = false;
-    if (!node.handle)
-        return LXA_OK;
+    if (!node.limit)
+        return LXA2_OK;
     bool reply_marker;
-    lxa_status_t status = lore_pre_is_junk(nodes, node, skip, &reply_marker);
-    if (status != LXA_OK)
+    lxa2_status status = lore_pre_is_junk(nodes, node, skip, &reply_marker);
+    if (status != LXA2_OK)
         return status;
     if (reply_marker)
         *after_reply = true;
     if (*skip)
-        return LXA_OK;
+        return LXA2_OK;
     if (*after_reply) {
-        bool hr;
-        status = lore_is_tag(nodes, node, "hr", &hr);
-        if (status == LXA_OK) {
-            *after_reply = !hr;
-            *skip = true; /* The terminating hr is part of the reply section. */
-        }
-        return status;
+        *after_reply = !lore_is_tag(node, "hr");
+        *skip = true;
+        return LXA2_OK;
     }
-    lxa_dom_kind_t kind;
-    status = lxa_dom_nodes_kind(nodes, node, &kind);
-    if (status != LXA_OK)
-        return status;
-    if (kind == LXA_DOM_KIND_TEXT) {
-        lxa_span_t text;
-        status = lxa_dom_nodes_character_read(nodes, node, &text);
-        if (status == LXA_OK)
-            *skip = lore_text_starts_with(text, "Be sure your reply has a Subject: header");
-        return status;
+    if (node.view.kind == LXA2_TEXT) {
+        *skip = lore_text_starts_with(node.view.data, "Be sure your reply has a Subject: header");
+        return LXA2_OK;
     }
-    bool hr;
-    status = lore_is_tag(nodes, node, "hr", &hr);
-    if (status != LXA_OK || !hr)
-        return status;
-    status = lxa_dom_nodes_next_sibling(nodes, node, &node);
-    while (status == LXA_OK && node.handle) {
-        status = lxa_dom_nodes_kind(nodes, node, &kind);
-        if (status != LXA_OK)
-            return status;
-        if (kind == LXA_DOM_KIND_TEXT) {
-            lxa_span_t text;
-            status = lxa_dom_nodes_character_read(nodes, node, &text);
-            if (status != LXA_OK)
-                return status;
+    if (!lore_is_tag(node, "hr")) return LXA2_OK;
+    status = md_next(nodes, node, &node);
+    while (status == LXA2_OK && node.limit) {
+        if (node.view.kind == LXA2_TEXT) {
+            lxa2_span text = node.view.data;
             bool whitespace = true;
-            for (size_t i = 0; i < text.length; i++) {
+            for (size_t i = 0; i < text.size; i++) {
                 if (!isspace((unsigned char)text.data[i])) {
                     whitespace = false;
                     break;
                 }
             }
             if (whitespace) {
-                status = lxa_dom_nodes_next_sibling(nodes, node, &node);
+                status = md_next(nodes, node, &node);
                 continue;
             }
         }

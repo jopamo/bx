@@ -25,7 +25,9 @@
 /*
  * Parsing requires a complete document and never falls back to a prefix.
  * Callers must reject larger inputs before allocating a parser buffer; parser
- * entry points enforce the same boundary for direct API use.
+ * entry points enforce the same boundary for direct API use. The liblexa2
+ * source selector and document builder accept different HTML subsets. An
+ * unsupported operation fails with ENOTSUP; there is no legacy fallback.
  */
 #ifndef BX_FETCH_DOCUMENT_PARSE_LIMIT_TEXT
 #define BX_FETCH_DOCUMENT_PARSE_LIMIT_TEXT "16 MiB"
@@ -58,7 +60,8 @@ typedef char* (*BxFetchLinkRewriteCallback)(void* userdata, const char* url);
  * links from embedded requisites; callers own URL resolution. */
 int bx_fetch_html_extract_links(const char* html_data, size_t len, BxFetchHtmlLinkCallback cb, void* userdata, BxFetchHtmlBaseCallback base_cb);
 /* Rewrite effective source attributes in source order, excluding templates.
- * Preserve original bytes outside replaced spans, including source encoding.
+ * Replacements currently require ASCII; other replacement URLs fail with
+ * ENOTSUP. Preserve original bytes outside replaced spans, including source encoding.
  * Returned buffer is heap-allocated and must be freed by the caller.
  * Optional output_len receives its byte length, or zero on failure. */
 /* With base_cb, base hrefs become "./" after resolving their original value. */
