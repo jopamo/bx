@@ -47,21 +47,33 @@ static inline lxa2_status md_attribute(const lxa2_dom* tree, MdNode n, const cha
     return LXA2_OK;
 }
 
+/* Borrow the next document text run; a null span means exhaustion. */
+static inline lxa2_status md_next_text(const lxa2_dom* tree, uint32_t* cursor,
+                                       uint32_t after, lxa2_span* text) {
+    while (*cursor < after) {
+        lxa2_node v;
+        lxa2_status st = lxa2_read(tree, (*cursor)++, &v);
+        if (st != LXA2_OK) return st;
+        if (v.kind == LXA2_TEMPLATE_CONTENT) *cursor = v.after;
+        else if (v.kind == LXA2_TEXT && v.data.size) {
+            *text = v.data;
+            return LXA2_OK;
+        }
+    }
+    *text = (lxa2_span){0};
+    return LXA2_OK;
+}
+
 static inline lxa2_status md_text(const lxa2_dom* tree, MdNode n, struct bx_text_buffer* out,
                                   size_t limit) {
-    for (uint32_t i = n.first; i < n.view.after; ++i) {
-        lxa2_node v;
-        lxa2_status st = lxa2_read(tree, i, &v);
-        if (st != LXA2_OK) return st;
-        if (v.kind == LXA2_TEMPLATE_CONTENT) {
-            i = v.after - 1;
-            continue;
-        }
-        if (v.kind != LXA2_TEXT) continue;
-        if (v.data.size > limit - out->length) return LXA2_LIMIT;
-        if (!bx_text_buffer_append_span(out, (const char*)v.data.data, v.data.size))
+    uint32_t cursor = n.first;
+    for (;;) {
+        lxa2_span text;
+        lxa2_status st = md_next_text(tree, &cursor, n.view.after, &text);
+        if (st != LXA2_OK || !text.data) return st;
+        if (text.size > limit - out->length) return LXA2_LIMIT;
+        if (!bx_text_buffer_append_span(out, (const char*)text.data, text.size))
             return LXA2_NOMEM;
     }
-    return LXA2_OK;
 }
 #endif

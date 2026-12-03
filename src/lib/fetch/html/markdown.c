@@ -110,43 +110,40 @@ static bool native_markdown_children(NativeMarkdown* context, MdNode parent,
     return true;
 }
 
-static bool native_markdown_has_text(NativeMarkdown* context, MdNode node,
-                                     bool* present) {
-    struct bx_text_buffer text = {0};
-    lxa2_status status = md_text(
-        context->nodes, node, &text, BX_FETCH_DOCUMENT_PARSE_MAX_BYTES);
-    *present = false;
-    if (status == LXA2_OK) {
-        for (size_t i = 0; i < text.length; i++) {
-            if (!isspace((unsigned char)text.data[i])) {
-                *present = true;
-                break;
+/* Tree bytes are already bounded by the document cap. Edge queries don't
+ * inspect interiors; presence-only queries stop at the first non-space. */
+static bool markdown_text_shape(NativeMarkdown* context, MdNode node, bool* present,
+                                bool* leading, bool* trailing) {
+    uint32_t cursor = node.first;
+    const unsigned char* last = NULL;
+    if (present) *present = false;
+    if (leading) *leading = false;
+    for (;;) {
+        lxa2_span text;
+        if (!native_markdown_status(md_next_text(context->nodes, &cursor, node.view.after, &text)))
+            return false;
+        if (!text.data) break;
+        if (leading && !last) *leading = isspace(text.data[0]);
+        last = text.data + text.size - 1u;
+        if (present && !*present) {
+            for (size_t i = 0; i < text.size; ++i) {
+                if (!isspace(text.data[i])) {
+                    *present = true;
+                    if (!trailing) return true;
+                    break;
+                }
             }
         }
     }
-    bx_text_buffer_destroy(&text);
-    return native_markdown_status(status);
+    if (trailing) *trailing = last && isspace(*last);
+    return true;
 }
 
 static bool native_markdown_wrapped(NativeMarkdown* context, MdNode node,
                                     size_t depth, const char* marker) {
-    struct bx_text_buffer text = {0};
-    lxa2_status status = md_text(
-        context->nodes, node, &text, BX_FETCH_DOCUMENT_PARSE_MAX_BYTES);
-    if (status != LXA2_OK) {
-        bx_text_buffer_destroy(&text);
-        return native_markdown_status(status);
-    }
-    bool content = false;
-    for (size_t i = 0; i < text.length; i++) {
-        if (!isspace((unsigned char)text.data[i])) {
-            content = true;
-            break;
-        }
-    }
-    bool leading = text.length && isspace((unsigned char)text.data[0]);
-    bool trailing = text.length && isspace((unsigned char)text.data[text.length - 1u]);
-    bx_text_buffer_destroy(&text);
+    bool content, leading, trailing;
+    if (!markdown_text_shape(context, node, &content, &leading, &trailing))
+        return false;
     if (!content)
         return native_markdown_children(context, node, depth + 1);
     BxMarkdownWriter nested;
@@ -317,7 +314,7 @@ static bool native_markdown_ignored(lxa2_span name) {
 static bool native_markdown_heading(NativeMarkdown* context, MdNode node,
                                     size_t depth, size_t level) {
     bool present;
-    if (!native_markdown_has_text(context, node, &present))
+    if (!markdown_text_shape(context, node, &present, NULL, NULL))
         return false;
     if (!present)
         return true;
@@ -364,7 +361,7 @@ static bool native_markdown_has_h1(NativeMarkdown* context, MdNode node,
         if (skip)
             return true;
         if (native_markdown_name(name, "h1")
-            && !native_markdown_has_text(context, node, found))
+            && !markdown_text_shape(context, node, found, NULL, NULL))
             return false;
         if (*found)
             return true;
@@ -487,13 +484,8 @@ static bool native_markdown_link(NativeMarkdown* context, MdNode node,
         return false;
     if (!href.data || !href.size)
         return native_markdown_children(context, node, depth + 1);
-    struct bx_text_buffer text = {0};
-    lxa2_status status = md_text(
-        context->nodes, node, &text, BX_FETCH_DOCUMENT_PARSE_MAX_BYTES);
-    bool leading = text.length && isspace((unsigned char)text.data[0]);
-    bool trailing = text.length && isspace((unsigned char)text.data[text.length - 1u]);
-    bx_text_buffer_destroy(&text);
-    if (!native_markdown_status(status))
+    bool leading, trailing;
+    if (!markdown_text_shape(context, node, NULL, &leading, &trailing))
         return false;
     size_t length = 0;
     char* label = native_markdown_fragment(context, node, depth, &length);
