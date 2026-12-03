@@ -511,11 +511,20 @@ static lxa2_status visit_attributes(void* context, lxa2_span tag,
     return LXA2_OK;
 }
 
+/* During base discovery only the first base href can publish a callback.
+ * Other attributed starts still pass through the parser and its work checks. */
+static lxa2_status visit_base(void* context, lxa2_span tag,
+                              const lxa2_html_attr* attrs, size_t count) {
+    HtmlVisit* v = context;
+    if (!v->base || v->base_seen || !html_name(tag, "base")) return LXA2_OK;
+    return visit_attributes(context, tag, attrs, count);
+}
+
 static lxa2_status select_and_visit(const char* data, size_t len, unsigned char* stack, HtmlVisit* v) {
     size_t cap = BX_FETCH_DOCUMENT_PARSE_MAX_BYTES;
     uint64_t work = UINT64_C(1000000) + UINT64_C(128) * len;
     return lxa2_html_source_extract_body_work((lxa2_span){(const uint8_t*)data, len}, cap, cap, cap,
-        stack, HTML_STACK_SIZE, work, visit_attributes, v, &v->cursor);
+        stack, HTML_STACK_SIZE, work, v->link ? visit_attributes : visit_base, v, &v->cursor);
 }
 
 int bx_fetch_html_extract_links(const char* data, size_t len, BxFetchHtmlLinkCallback cb,
