@@ -555,7 +555,9 @@ static bool ash_arithmetic_eval(struct ash_shell* shell, const char* expression,
     const char* error = NULL;
     bool operand = true;
     bool suppressed = false;
+    const char* last_token = NULL;
     for (; position < length && error == NULL; position = ash_arithmetic_skip_space(expression, length, position, whitespace)) {
+        last_token = expression + position;
         unsigned char character = (unsigned char)expression[position];
         int prefix = 0;
         int step = ash_arithmetic_step(expression, length, position);
@@ -720,6 +722,8 @@ static bool ash_arithmetic_eval(struct ash_shell* shell, const char* expression,
     }
     if (error == NULL && operand) {
         error = "missing operand";
+        if (bash && last_token != NULL && *last_token != ':' && *last_token != '?')
+            diagnostic->invalid_operand = last_token;
     }
     while (operators.count != 0u && error == NULL) {
         error = ash_arithmetic_reduce(shell, &operators, &values, &suppressed, builtin, diagnostic);
@@ -745,6 +749,16 @@ bool ash_arithmetic_evaluate(struct ash_shell* shell, const char* expression, si
     return ash_arithmetic_eval(shell, expression, length, false, result, diagnostic);
 }
 
+void ash_arithmetic_command_error(struct ash_shell* shell, const char* command, const char* expression,
+                                  const struct ash_arithmetic_error* error) {
+    if (error->nounset)
+        (void)ash_expansion_unbound_parameter(shell, error->name, error->name_length);
+    else if (error->invalid_operand != NULL)
+        ash_diag(shell, "%s: %s: arithmetic syntax error: operand expected (error token is \"%s\")", command, expression, error->invalid_operand);
+    else if (!error->reported)
+        ash_diag(shell, "%s: %s: %s", command, expression, error->message);
+}
+
 int ash_let_builtin(struct ash_shell* shell, const struct ash_command* command) {
     size_t i = 1u;
     if (i < command->word_count && strcmp(command->words[i], "--help") == 0) {
@@ -764,12 +778,7 @@ int ash_let_builtin(struct ash_shell* shell, const struct ash_command* command) 
         struct ash_arithmetic_error error;
         if (ash_arithmetic_eval(shell, expression, strlen(expression), true, &value, &error))
             continue;
-        if (error.nounset)
-            (void)ash_expansion_unbound_parameter(shell, error.name, error.name_length);
-        else if (error.invalid_operand != NULL)
-            ash_diag(shell, "let: %s: arithmetic syntax error: operand expected (error token is \"%s\")", expression, error.invalid_operand);
-        else if (!error.reported)
-            ash_diag(shell, "let: %s: %s", expression, error.message);
+        ash_arithmetic_command_error(shell, "let", expression, &error);
         return 1;
     }
     return value == 0 ? 1 : 0;

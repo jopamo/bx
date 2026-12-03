@@ -5,6 +5,7 @@
 
 #include "applets/shell/ash/command.h"
 #include "applets/shell/ash/diagnostic.h"
+#include "applets/shell/ash/runtime_options.h"
 #include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/shopt.h"
 #include "applets/shell/ash/shopt_builtin.h"
@@ -19,7 +20,7 @@ enum ash_shopt_output {
 static int ash_shopt_usage(struct ash_shell* shell) {
     ash_diag(
         shell,
-        "shopt: usage: shopt [-pqsu] [optname ...]"
+        "shopt: usage: shopt [-pqsu] [-o] [optname ...]"
     );
     return 2;
 }
@@ -70,12 +71,65 @@ static int ash_shopt_flush(struct ash_shell* shell) {
     return 0;
 }
 
-int ash_shopt_builtin(
-    struct ash_shell* shell,
-    const struct ash_command* command
-) {
+struct ash_shopt_set_query {
+    const char* name;
+    bool only_enabled;
+    bool only_disabled;
+    bool found;
+    bool enabled;
+    enum ash_shopt_output output;
+};
+
+static bool ash_shopt_print_set_option(const char* name, bool enabled, void* context) {
+    struct ash_shopt_set_query* query = context;
+    if ((query->name != NULL && strcmp(name, query->name) != 0) || (query->only_enabled && !enabled) || (query->only_disabled && enabled))
+        return true;
+    query->found = true;
+    query->enabled = enabled;
+    if (query->output == ASH_SHOPT_OUTPUT_QUIET)
+        return true;
+    if (query->output == ASH_SHOPT_OUTPUT_REUSABLE)
+        return printf("set %co %s\n", enabled ? '-' : '+', name) >= 0;
+    return printf("%-20s\t%s\n", name, enabled ? "on" : "off") >= 0;
+}
+
+static int ash_shopt_set_options(struct ash_shell* shell, const struct ash_command* command, size_t operand, bool set, bool unset, enum ash_shopt_output output) {
+    struct ash_shopt_set_query query = {.output = output};
+    int status = 0;
+    if (operand == command->word_count) {
+        query.only_enabled = set;
+        query.only_disabled = unset;
+        if (!ash_runtime_options_visit(shell, ash_shopt_print_set_option, &query))
+            return ash_shopt_flush(shell);
+    }
+    for (; operand < command->word_count; operand++) {
+        const char* name = command->words[operand];
+        if (set || unset) {
+            enum ash_shell_option_result result = ash_runtime_option_set(shell, name, set);
+            if (result == ASH_SHELL_OPTION_APPLIED)
+                continue;
+        }
+        else {
+            query.name = name;
+            query.found = false;
+            if (!ash_runtime_options_visit(shell, ash_shopt_print_set_option, &query))
+                return ash_shopt_flush(shell);
+            if (query.found) {
+                if (!query.enabled)
+                    status = 1;
+                continue;
+            }
+        }
+        ash_diag(shell, "shopt: %s: invalid option name", name);
+        status = 1;
+    }
+    return ash_shopt_flush(shell) != 0 ? 1 : status;
+}
+
+int ash_shopt_builtin(struct ash_shell* shell, const struct ash_command* command) {
     bool set = false;
     bool unset = false;
+    bool set_options = false;
     enum ash_shopt_output output = ASH_SHOPT_OUTPUT_STATUS;
     size_t operand = 1u;
     while (operand < command->word_count &&
@@ -88,8 +142,12 @@ int ash_shopt_builtin(
         }
         for (size_t i = 1u; argument[i] != '\0'; i++) {
             switch (argument[i]) {
+                case 'o':
+                    set_options = true;
+                    break;
                 case 'p':
-                    output = ASH_SHOPT_OUTPUT_REUSABLE;
+                    if (output != ASH_SHOPT_OUTPUT_QUIET)
+                        output = ASH_SHOPT_OUTPUT_REUSABLE;
                     break;
                 case 'q':
                     output = ASH_SHOPT_OUTPUT_QUIET;
@@ -114,6 +172,9 @@ int ash_shopt_builtin(
         );
         return 1;
     }
+
+    if (set_options)
+        return ash_shopt_set_options(shell, command, operand, set, unset, output);
 
     bool named = operand != command->word_count;
     if (!named) {

@@ -1,6 +1,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <regex.h>
 #include <signal.h>
@@ -42,6 +43,7 @@
 #include "applets/shell/ash/privilege.h"
 #include "applets/shell/ash/read_builtin.h"
 #include "applets/shell/ash/redirection.h"
+#include "applets/shell/ash/runtime_options.h"
 #include "applets/shell/ash/shell_context.h"
 #include "applets/shell/ash/shopt_builtin.h"
 #include "applets/shell/ash/startup.h"
@@ -53,6 +55,7 @@
 #include "lib/fd_ops.h"
 #include "lib/output_quote.h"
 #include "lib/path_ops.h"
+#include "lib/same_file.h"
 #include "lib/text_buffer.h"
 
 static int ash_finish_execution(struct ash_shell* shell, int status) {
@@ -711,6 +714,58 @@ static int ash_builtin_exit(struct ash_shell* shell, const struct ash_command* c
     return ash_finish_execution(shell, status);
 }
 
+static int ash_builtin_declare(struct ash_shell* shell, const struct ash_command* command, bool local_only) {
+    const char* builtin = command->words[0];
+    if (local_only && ash_scope_current_function(shell) == NULL) {
+        ash_diag(shell, "%s: can only be used in a function", builtin);
+        return 1;
+    }
+    size_t i = 1u;
+    uint32_t attributes = 0u;
+    for (; i < command->word_count && (command->words[i][0] == '-' || command->words[i][0] == '+'); i++) {
+        const char* option = command->words[i];
+        if (strcmp(option, "--") == 0) {
+            i++;
+            break;
+        }
+        if (option[0] == '+' || option[1] == '\0') {
+            ash_diag(shell, "%s: unsupported option: %s", builtin, option);
+            return 2;
+        }
+        for (const char* flag = option + 1; *flag != '\0'; flag++) {
+            if (*flag == 'x')
+                attributes |= ASH_VAR_ATTR_EXPORT;
+            else if (*flag == 'r')
+                attributes |= ASH_VAR_ATTR_READONLY;
+            else {
+                ash_diag(shell, "%s: unsupported option: -%c", builtin, *flag);
+                return 2;
+            }
+        }
+    }
+    if (i == command->word_count) {
+        ash_diag(shell, "%s: expected a scalar name or assignment", builtin);
+        return 2;
+    }
+    int status = 0;
+    for (; i < command->word_count; i++) {
+        const char* operand = command->words[i];
+        size_t length;
+        const char* value = NULL;
+        if (!ash_parse_assignment(operand, &length, &value)) {
+            length = strlen(operand);
+            if (!ash_is_valid_name_span(operand, length)) {
+                ash_diag(shell, "%s: invalid name '%s'", builtin, operand);
+                status = 1;
+                continue;
+            }
+        }
+        if (!ash_var_declare_scalar(shell, operand, length, value, attributes))
+            status = 1;
+    }
+    return status;
+}
+
 static int ash_builtin_export(struct ash_shell* shell, const struct ash_command* command) {
     if (command->word_count == 1u) {
         ash_vars_visit_visible(shell, ash_print_exported_variable, NULL);
@@ -1013,7 +1068,8 @@ static int ash_builtin_exec(struct ash_shell* shell, const struct ash_command* c
     struct ash_command_resolution resolution =
         ash_command_resolve_external(argv[0]);
     int status = ash_external_command_exec(shell, argv, &resolution, true);
-    if (!command->regular_builtin_semantics && (shell->forked_execution || !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_INTERACTIVE))) {
+    bool exit_on_failure = !ash_shell_policy_has(&shell->policy, ASH_SHELL_POLICY_INTERACTIVE) && !ash_shopt_enabled(&shell->shopt, ASH_SHOPT_EXECFAIL);
+    if (!command->regular_builtin_semantics && (shell->forked_execution || exit_on_failure)) {
         if (resolution.kind == ASH_COMMAND_EXPLICIT_PATH)
             ash_trap_exit_deactivate_for_exec(shell);
         ash_trap_exit_override_status(shell);
@@ -1100,13 +1156,7 @@ static int ash_builtin_set(struct ash_shell* shell, const struct ash_command* co
                         continue;
                     }
                     const char* option_name = command->words[++i];
-                    result = ash_shell_option_apply_name(
-                        &shell->options,
-                        option_name,
-                        enabled,
-                        shell->policy.personality,
-                        ASH_SHELL_OPTION_USE_SET_NAME
-                    );
+                    result = ash_runtime_option_set(shell, option_name, enabled);
                     if (result != ASH_SHELL_OPTION_APPLIED) {
                         ash_diag(
                             shell,
@@ -1141,7 +1191,7 @@ static int ash_builtin_set(struct ash_shell* shell, const struct ash_command* co
     }
     if (status == 0 && list_options) {
         struct ash_option_output output = {.reinput = reinput_options, .error = EIO};
-        bool printed = ash_shell_options_visit_set_names(shell->options, shell->policy.personality, ash_print_shell_option, &output);
+        bool printed = ash_runtime_options_visit(shell, ash_print_shell_option, &output);
         if (fflush(stdout) == EOF) {
             if (printed) {
                 output.error = errno != 0 ? errno : EIO;
@@ -1446,10 +1496,18 @@ static void ash_getopts_scan_error(const struct ash_shell* shell, const char* me
         ash_diag(shell, "getopts: %s -- %c", message, option);
         return;
     }
-    const char* opterr = ash_var_get(shell, "OPTERR");
-    /* Bash defaults an empty/unset value to on; otherwise it reads a decimal prefix. */
-    if (opterr == NULL || *opterr == '\0' || strtol(opterr, NULL, 10) != 0)
-        fprintf(stderr, "%s: %s -- %c\n", ash_scope_positionals(shell)->argv0, message, option);
+    const char* setting = ash_var_get(shell, "OPTERR");
+    /* Only the zero/nonzero distinction of the signed decimal prefix matters. */
+    if (setting != NULL && *setting != '\0') {
+        while (isspace((unsigned char)*setting))
+            setting++;
+        if (*setting == '+' || *setting == '-')
+            setting++;
+        setting += strspn(setting, "0");
+        if (*setting < '1' || *setting > '9')
+            return;
+    }
+    fprintf(stderr, "%s: %s -- %c\n", ash_scope_positionals(shell)->argv0, message, option);
 }
 
 static int ash_getopts_usage(const struct ash_shell* shell) {
@@ -1631,6 +1689,9 @@ static int ash_run_builtin(struct ash_shell* shell, enum ash_builtin_kind builti
             return ash_builtin_getopts(shell, command);
         case ASH_BUILTIN_READ:
             return ash_read_builtin(shell, command);
+        case ASH_BUILTIN_LOCAL:
+        case ASH_BUILTIN_DECLARE:
+            return ash_builtin_declare(shell, command, builtin == ASH_BUILTIN_LOCAL);
         case ASH_BUILTIN_EXPORT:
             return ash_builtin_export(shell, command);
         case ASH_BUILTIN_READONLY:
@@ -2149,8 +2210,7 @@ static int ash_substitution_child_main(void* user_data) {
     struct ash_shell* child = context->shell;
     ash_shell_context_detach_after_fork(child);
     child->options &= ~ASH_SHELL_OPTION_VERBOSE;
-    if (!ash_shell_policy_has(&child->policy, ASH_SHELL_POLICY_POSIX) &&
-        !ash_shopt_enabled(&child->shopt, ASH_SHOPT_INHERIT_ERREXIT)) {
+    if (ash_shell_policy_is_bash(&child->policy) && !ash_shopt_enabled(&child->shopt, ASH_SHOPT_INHERIT_ERREXIT)) {
         child->options &= ~ASH_SHELL_OPTION_ERREXIT;
     }
     child->should_exit = false;
@@ -3152,19 +3212,71 @@ static int ash_execute_regex(struct ash_shell* shell, const struct ash_word* rig
     return status;
 }
 
+static int ash_condition_unary_status(struct ash_shell* shell, enum ash_condition_unary_operator op, const char* value) {
+    struct stat st;
+    switch (op) {
+        case ASH_CONDITION_STRING_EMPTY: return *value != '\0';
+        case ASH_CONDITION_STRING_NONEMPTY: return *value == '\0';
+        case ASH_CONDITION_FILE_DIRECTORY: return stat(value, &st) != 0 || !S_ISDIR(st.st_mode);
+        case ASH_CONDITION_FILE_TERMINAL: {
+            char* end;
+            errno = 0;
+            intmax_t fd = strtoimax(value, &end, 10);
+            if (errno == ERANGE || end == value || end[strspn(end, " \t\n\r\v\f")] != '\0') {
+                ash_diag(shell, "[[: %s: integer expected", value);
+                return 2;
+            }
+            return fd < 0 || fd > INT_MAX || !ash_terminal_fd_attached((int)fd);
+        }
+        default: return 2;
+    }
+}
+
+static bool ash_condition_number(struct ash_shell* shell, const char* text, long* number) {
+    struct ash_arithmetic_error error;
+    if (ash_arithmetic_evaluate(shell, text, strlen(text), number, &error))
+        return true;
+    ash_arithmetic_command_error(shell, "[[", text, &error);
+    return false;
+}
+
+static int ash_condition_compare(struct ash_shell* shell, enum ash_condition_binary_operator op,
+                                 const char* left, const char* right) {
+    if (op == ASH_CONDITION_STRING_BEFORE || op == ASH_CONDITION_STRING_AFTER) {
+        int order = strcoll(left, right);
+        return op == ASH_CONDITION_STRING_BEFORE ? order >= 0 : order <= 0;
+    }
+    if (op == ASH_CONDITION_FILE_SAME) {
+        struct stat a, b;
+        return stat(left, &a) != 0 || stat(right, &b) != 0 || !bx_same_file(&a, &b);
+    }
+    long a, b;
+    if (!ash_condition_number(shell, left, &a) || !ash_condition_number(shell, right, &b))
+        return 1;
+    switch (op) {
+        case ASH_CONDITION_ARITHMETIC_EQUAL: return a != b;
+        case ASH_CONDITION_ARITHMETIC_NOT_EQUAL: return a == b;
+        case ASH_CONDITION_ARITHMETIC_LESS: return a >= b;
+        case ASH_CONDITION_ARITHMETIC_LESS_EQUAL: return a > b;
+        case ASH_CONDITION_ARITHMETIC_GREATER: return a <= b;
+        case ASH_CONDITION_ARITHMETIC_GREATER_EQUAL: return a < b;
+        default: return 2;
+    }
+}
+
 static int ash_execute_condition(struct ash_shell* shell, const struct ash_condition* condition) {
     int status;
     const struct ash_word* word;
     switch (condition->kind) {
         case ASH_CONDITION_NOT:
             status = ash_execute_condition(shell, condition->value.branches.left);
-            return status < 2 ? !status : status;
+            return shell->should_exit || ash_control_pending(shell) ? status : !status;
         case ASH_CONDITION_GROUP:
             return ash_execute_condition(shell, condition->value.branches.left);
         case ASH_CONDITION_AND:
         case ASH_CONDITION_OR:
             status = ash_execute_condition(shell, condition->value.branches.left);
-            if (status != (condition->kind == ASH_CONDITION_AND ? 0 : 1) ||
+            if ((status == 0) != (condition->kind == ASH_CONDITION_AND) ||
                 shell->should_exit || ash_control_pending(shell))
                 return status;
             return ash_execute_condition(shell, condition->value.branches.right);
@@ -3187,19 +3299,26 @@ static int ash_execute_condition(struct ash_shell* shell, const struct ash_condi
         condition->value.binary.operator == ASH_CONDITION_STRING_REGEX) {
         status = ash_execute_regex(shell, &condition->value.binary.right.syntax, value);
     }
-    else if (condition->kind == ASH_CONDITION_BINARY) {
+    else if (condition->kind == ASH_CONDITION_BINARY &&
+             (condition->value.binary.operator == ASH_CONDITION_STRING_PATTERN ||
+              condition->value.binary.operator == ASH_CONDITION_STRING_NOT_PATTERN)) {
         bool matched;
-        if (!ash_expand_case_pattern(shell, &condition->value.binary.right.syntax, value, &matched))
+        if (!ash_expand_conditional_pattern(shell, &condition->value.binary.right.syntax, value, &matched))
             status = 2;
         else
             status = condition->value.binary.operator == ASH_CONDITION_STRING_NOT_PATTERN ?
                 matched : !matched;
     }
-    else {
-        bool empty = condition->kind == ASH_CONDITION_UNARY &&
-            condition->value.unary.operator == ASH_CONDITION_STRING_EMPTY;
-        status = empty ? value[0] != '\0' : value[0] == '\0';
+    else if (condition->kind == ASH_CONDITION_BINARY) {
+        char* right = NULL;
+        status = ash_expand(shell, &condition->value.binary.right.syntax, ASH_EXPANSION_COMPARISON, &right, NULL) ?
+            ash_condition_compare(shell, condition->value.binary.operator, value, right) : 2;
+        free(right);
     }
+    else if (condition->kind == ASH_CONDITION_UNARY)
+        status = ash_condition_unary_status(shell, condition->value.unary.operator, value);
+    else
+        status = *value == '\0';
     free(value);
     return status;
 }

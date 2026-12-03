@@ -23,6 +23,7 @@ enum ash_expansion_context {
     ASH_EXPANSION_HERE_STRING,
     ASH_EXPANSION_PATTERN,
     ASH_EXPANSION_REGEX,
+    ASH_EXPANSION_CONDITIONAL_PATTERN,
     /* Full assignment word, with tilde positions after '=' and unquoted ':'. */
     ASH_EXPANSION_ASSIGNMENT,
     /* Assignment operand of a resolved declaration utility. */
@@ -83,6 +84,7 @@ bool ash_expand_word(
     int* substitution_status
 );
 /* Expand and match one case pattern; failures retain no compiled storage. */
+bool ash_expand_conditional_pattern(struct ash_shell* shell, const struct ash_word* word, const char* value, bool* matched);
 bool ash_expand_case_pattern(
     struct ash_shell* shell,
     const struct ash_word* word,

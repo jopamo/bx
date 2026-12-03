@@ -82,6 +82,9 @@ struct ash_lexer_options {
     locale_t lexical_locale;
 };
 
+/* Transient grammar context for the next [[ binary RHS, not a shopt. */
+enum ash_operand_lex_mode { ASH_LEX_NORMAL, ASH_LEX_PATTERN_RHS, ASH_LEX_REGEX_RHS };
+
 struct ash_lexer {
     const char* source_name;
     struct ash_source_identity* source_identity;
@@ -99,7 +102,7 @@ struct ash_lexer {
     bool discarded_comment;
     bool ended_in_comment;
     bool position_overflow;
-    bool regex_operand;
+    enum ash_operand_lex_mode operand_mode;
     struct ash_source_location error_location;
     const char* error;
 };

@@ -14,6 +14,7 @@ struct ash_shopt_descriptor {
 
 static const struct ash_shopt_descriptor ash_shopt_options[] = {
     {"dotglob", ASH_SHOPT_DOTGLOB, ASH_SHOPT_PERSONALITY_BASH},
+    {"execfail", ASH_SHOPT_EXECFAIL, ASH_SHOPT_PERSONALITY_BASH},
     {"expand_aliases", ASH_SHOPT_EXPAND_ALIASES, ASH_SHOPT_PERSONALITY_BASH},
     {"extglob", ASH_SHOPT_EXTGLOB, ASH_SHOPT_PERSONALITY_BASH},
     {"failglob", ASH_SHOPT_FAILGLOB, ASH_SHOPT_PERSONALITY_BASH},

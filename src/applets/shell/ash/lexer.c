@@ -1022,7 +1022,7 @@ static bool ash_lexer_starts_process_substitution(
 static bool ash_lexer_starts_extglob(
     const struct ash_lexer* lexer
 ) {
-    if ((lexer->options.flags & ASH_LEXER_EXTGLOB) == 0u) {
+    if (lexer->operand_mode != ASH_LEX_PATTERN_RHS && (lexer->options.flags & ASH_LEXER_EXTGLOB) == 0u) {
         return false;
     }
     char operator = ash_lexer_peek_logical(lexer, 0u);
@@ -2437,15 +2437,23 @@ static enum ash_lexer_result ash_lexer_scan_dollar_single_quote(
     );
 }
 
+static const struct ash_operator* ash_lexer_word_operator(const struct ash_lexer* lexer) {
+    if (lexer->operand_mode == ASH_LEX_REGEX_RHS) {
+        char ch = ash_lexer_peek_logical(lexer, 0u);
+        if (ch == '(' || ch == '|')
+            return NULL;
+    }
+    else if (ash_lexer_starts_process_substitution(lexer))
+        return NULL;
+    return ash_lexer_operator(lexer);
+}
+
 static bool ash_lexer_word_boundary(const struct ash_lexer* lexer) {
     char ch = ash_lexer_peek_logical(lexer, 0u);
     if (ch == '\0' || ash_lexer_blank_width(lexer, 0u) != 0u) {
         return true;
     }
-    if (lexer->regex_operand)
-        return ch == '\n';
-    return !ash_lexer_starts_process_substitution(lexer) &&
-        ash_lexer_operator(lexer) != NULL;
+    return ash_lexer_word_operator(lexer) != NULL;
 }
 
 static bool ash_lexer_text_boundary(
@@ -2462,7 +2470,8 @@ static bool ash_lexer_text_boundary(
 
     char ch = ash_lexer_peek(lexer, 0u);
     if (quote == ASH_QUOTE_NONE) {
-        return (!lexer->regex_operand &&
+        return (lexer->operand_mode == ASH_LEX_REGEX_RHS && ch == '(') ||
+            (lexer->operand_mode != ASH_LEX_REGEX_RHS &&
                 (ash_lexer_starts_extglob(lexer) || ash_lexer_starts_process_substitution(lexer))) ||
             ash_lexer_word_boundary(lexer) ||
             ch == '\\' || ch == '\'' || ch == '"' ||
@@ -3023,29 +3032,31 @@ static enum ash_lexer_result ash_lexer_scan_parameter_operand_active(struct ash_
 }
 
 /*
- * Extglob parentheses suppress ordinary shell token boundaries, but the
+ * Regex and extglob parentheses suppress ordinary shell token boundaries, but the
  * contents remain part of the surrounding structured word. Scan the balanced
  * region iteratively so nested groups do not consume the C stack, while the
  * existing quote/substitution scanners continue to preserve semantic parts.
  */
-static enum ash_lexer_result ash_lexer_scan_extglob(
+static enum ash_lexer_result ash_lexer_scan_pattern_group(
     struct ash_lexer* lexer,
     struct ash_word* word
 ) {
-    assert(ash_lexer_starts_extglob(lexer));
+    bool regex = lexer->operand_mode == ASH_LEX_REGEX_RHS;
+    assert(regex ? ash_lexer_peek(lexer, 0u) == '(' : ash_lexer_starts_extglob(lexer));
     struct ash_source_location opening =
         ash_lexer_current_location(lexer);
-    char prefix[] = {
-        ash_lexer_advance_logical(lexer),
-        ash_lexer_advance_logical(lexer),
-    };
+    char prefix[2];
+    size_t length = 0;
+    if (!regex)
+        prefix[length++] = ash_lexer_advance_logical(lexer);
+    prefix[length++] = ash_lexer_advance_logical(lexer);
     if (ash_word_append_span(
             word,
             ASH_WORD_TEXT,
             ASH_QUOTE_NONE,
             opening,
             prefix,
-            sizeof(prefix)
+            length
         ) != 0) {
         return ash_lexer_fail(
             lexer,
@@ -3063,7 +3074,7 @@ static enum ash_lexer_result ash_lexer_scan_extglob(
                 lexer,
                 ASH_LEXER_INCOMPLETE,
                 opening,
-                "unterminated extended glob"
+                regex ? "unterminated conditional regex group" : "unterminated extended glob"
             );
         }
 
@@ -3090,7 +3101,7 @@ static enum ash_lexer_result ash_lexer_scan_extglob(
         else if (ch == '`') {
             result = ash_lexer_scan_matched(lexer, word, ASH_QUOTE_NONE, ASH_MATCH_BACKQUOTE, false);
         }
-        else if (ash_lexer_starts_process_substitution(lexer)) {
+        else if (!regex && ash_lexer_starts_process_substitution(lexer)) {
             result = ash_lexer_scan_matched(lexer, word, ASH_QUOTE_NONE, ASH_MATCH_PROCESS, false);
         }
         else {
@@ -3107,7 +3118,7 @@ static enum ash_lexer_result ash_lexer_scan_extglob(
                 ch = ash_lexer_peek(lexer, 0u);
                 if (ch == '\\' || ch == '\'' || ch == '"' ||
                     ch == '$' || ch == '`' ||
-                    ash_lexer_starts_process_substitution(lexer)) {
+                    (!regex && ash_lexer_starts_process_substitution(lexer))) {
                     break;
                 }
                 if (ch == '(') {
@@ -3186,11 +3197,11 @@ static enum ash_lexer_result ash_lexer_scan_word(
         else if (ch == '`') {
             result = ash_lexer_scan_matched(lexer, &token->word, ASH_QUOTE_NONE, ASH_MATCH_BACKQUOTE, false);
         }
-        else if (!lexer->regex_operand && ash_lexer_starts_process_substitution(lexer)) {
+        else if (lexer->operand_mode != ASH_LEX_REGEX_RHS && ash_lexer_starts_process_substitution(lexer)) {
             result = ash_lexer_scan_matched(lexer, &token->word, ASH_QUOTE_NONE, ASH_MATCH_PROCESS, false);
         }
-        else if (!lexer->regex_operand && ash_lexer_starts_extglob(lexer)) {
-            result = ash_lexer_scan_extglob(
+        else if (lexer->operand_mode == ASH_LEX_REGEX_RHS ? ch == '(' : ash_lexer_starts_extglob(lexer)) {
+            result = ash_lexer_scan_pattern_group(
                 lexer,
                 &token->word
             );
@@ -3316,7 +3327,7 @@ static enum ash_lexer_result ash_lexer_next_active(struct ash_lexer* lexer, stru
             ash_lexer_advance_logical_count(lexer, blank_width);
         }
         ash_lexer_skip_line_continuations(lexer);
-        if (!lexer->regex_operand && ash_lexer_peek(lexer, 0u) == '#') {
+        if (ash_lexer_peek(lexer, 0u) == '#') {
             ash_lexer_skip_comment(lexer, ASH_COMMENT_COMMAND);
             continue;
         }
@@ -3332,16 +3343,12 @@ static enum ash_lexer_result ash_lexer_next_active(struct ash_lexer* lexer, stru
     }
 
     struct ash_io_redirect_match io_redirect;
-    if (!lexer->regex_operand && ash_lexer_match_io_redirect(lexer, &io_redirect)) {
+    if (lexer->operand_mode != ASH_LEX_REGEX_RHS && ash_lexer_match_io_redirect(lexer, &io_redirect)) {
         result = ash_lexer_scan_io_redirect(lexer, token, &io_redirect);
         goto done;
     }
 
-    const struct ash_operator* operator =
-        (lexer->regex_operand && ash_lexer_peek(lexer, 0u) != '\n') ||
-        ash_lexer_starts_process_substitution(lexer) ?
-            NULL :
-            ash_lexer_operator(lexer);
+    const struct ash_operator* operator = ash_lexer_word_operator(lexer);
     if (operator != NULL) {
         token->kind = operator->kind;
         for (size_t i = 0u; i < operator->length; i++) {

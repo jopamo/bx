@@ -134,7 +134,7 @@ static enum ash_parser_result ash_parser_required_token_result(
             ASH_PARSER_INCOMPLETE : ASH_PARSER_ERROR;
 }
 
-static void ash_parser_skip_newlines(struct ash_parser* parser) {
+void ash_parser_skip_newlines(struct ash_parser* parser) {
     while (true) {
         struct ash_token* token = ash_parser_peek(parser);
         if (token == NULL || token->kind != ASH_TOKEN_NEWLINE) {
@@ -150,7 +150,7 @@ static struct ash_ast* ash_parse_list(
     struct ash_parser* parser,
     const struct ash_parse_stop* stop
 );
-static bool ash_token_spelling(const struct ash_token* token, const char* spelling) {
+bool ash_token_spelling(const struct ash_token* token, const char* spelling) {
     if (token == NULL || token->kind != ASH_TOKEN_WORD)
         return false;
     size_t length = strlen(spelling);
@@ -175,180 +175,19 @@ enum ash_command_keyword ash_parser_command_keyword(const struct ash_parser* par
     return ASH_COMMAND_KEYWORD_NONE;
 }
 
-static void ash_parser_discard_token(struct ash_parser* parser) {
+void ash_parser_discard_token(struct ash_parser* parser) {
     struct ash_token token;
     (void)ash_parser_take(parser, &token);
     ash_token_destroy(&token);
-}
-
-static bool ash_condition_operand(struct ash_parser* parser, struct ash_token* operand) {
-    struct ash_token* token = ash_parser_peek(parser);
-    if (token == NULL)
-        return false;
-    if (token->kind != ASH_TOKEN_WORD || ash_token_spelling(token, "]]")) {
-        ash_parser_fail(parser, token->kind == ASH_TOKEN_EOF ? ASH_PARSER_INCOMPLETE : ASH_PARSER_ERROR,
-                        token->location, "conditional operand expected");
-        return false;
-    }
-    return ash_parser_take(parser, operand);
-}
-
-struct ash_conditional_parse {
-    struct ash_parser* parser;
-    unsigned nodes;
-};
-
-static struct ash_condition* ash_parse_condition_or(struct ash_conditional_parse*, unsigned);
-
-static struct ash_condition* ash_condition_new(struct ash_conditional_parse* state,
-                                               enum ash_condition_kind kind,
-                                               struct ash_source_location location) {
-    if (++state->nodes > 256u) {
-        ash_parser_fail(state->parser, ASH_PARSER_ERROR, location, "conditional expression is too large");
-        return NULL;
-    }
-    struct ash_condition* result = ash_condition_create(kind, location);
-    if (result == NULL)
-        ash_parser_fail(state->parser, ASH_PARSER_ERROR, location, "out of memory");
-    return result;
-}
-
-static struct ash_condition* ash_condition_join(struct ash_conditional_parse* state,
-                                                enum ash_condition_kind kind,
-                                                struct ash_source_location location,
-                                                struct ash_condition* left,
-                                                struct ash_condition* right) {
-    struct ash_condition* node = left != NULL &&
-        (right != NULL || kind == ASH_CONDITION_NOT || kind == ASH_CONDITION_GROUP) ?
-        ash_condition_new(state, kind, location) : NULL;
-    if (node != NULL) {
-        node->value.branches.left = left;
-        node->value.branches.right = right;
-    }
-    else {
-        ash_condition_destroy(left);
-        ash_condition_destroy(right);
-    }
-    return node;
-}
-
-static struct ash_condition* ash_parse_condition_atom(struct ash_conditional_parse* state, unsigned depth) {
-    struct ash_parser* parser = state->parser;
-    ash_parser_skip_newlines(parser);
-    struct ash_token* token = ash_parser_peek(parser);
-    if (token == NULL)
-        return NULL;
-    struct ash_source_location location = token->location;
-    if (depth == 32u) {
-        ash_parser_fail(parser, ASH_PARSER_ERROR, location, "conditional nesting limit reached");
-        return NULL;
-    }
-    if (ash_token_spelling(token, "!")) {
-        ash_parser_discard_token(parser);
-        return ash_condition_join(state, ASH_CONDITION_NOT, location,
-                                  ash_parse_condition_atom(state, depth + 1u), NULL);
-    }
-    if (token->kind == ASH_TOKEN_LPAREN) {
-        ash_parser_discard_token(parser);
-        struct ash_condition* nested = ash_parse_condition_or(state, depth + 1u);
-        if (nested == NULL)
-            return NULL;
-        token = ash_parser_peek(parser);
-        if (token == NULL || token->kind != ASH_TOKEN_RPAREN) {
-            ash_parser_fail(parser, ash_parser_at_end(parser) ? ASH_PARSER_INCOMPLETE : ASH_PARSER_ERROR, location,
-                            "')' expected in conditional");
-            ash_condition_destroy(nested);
-            return NULL;
-        }
-        ash_parser_discard_token(parser);
-        return ash_condition_join(state, ASH_CONDITION_GROUP, location, nested, NULL);
-    }
-
-    bool empty = ash_token_spelling(token, "-z");
-    if (empty || ash_token_spelling(token, "-n")) {
-        ash_parser_discard_token(parser);
-        struct ash_token operand;
-        if (!ash_condition_operand(parser, &operand))
-            return NULL;
-        struct ash_condition* node = ash_condition_new(state, ASH_CONDITION_UNARY, location);
-        if (node != NULL)
-            (void)ash_condition_take_unary(node, empty ? ASH_CONDITION_STRING_EMPTY :
-                ASH_CONDITION_STRING_NONEMPTY, &operand.word);
-        ash_token_destroy(&operand);
-        return node;
-    }
-
-    struct ash_token left;
-    if (!ash_condition_operand(parser, &left))
-        return NULL;
-    token = ash_parser_peek(parser);
-    struct ash_condition* node = NULL;
-    bool unequal = ash_token_spelling(token, "!=");
-    bool regex = ash_token_spelling(token, "=~");
-    if (regex || unequal || ash_token_spelling(token, "=") || ash_token_spelling(token, "==")) {
-        ash_parser_discard_token(parser);
-        struct ash_token right;
-        parser->regex_operand = regex;
-        bool have_right = ash_condition_operand(parser, &right);
-        parser->regex_operand = false;
-        if (have_right) {
-            node = ash_condition_new(state, ASH_CONDITION_BINARY, location);
-            if (node != NULL)
-                (void)ash_condition_take_binary(node, regex ? ASH_CONDITION_STRING_REGEX :
-                    unequal ? ASH_CONDITION_STRING_NOT_PATTERN :
-                    ASH_CONDITION_STRING_PATTERN, &left.word, &right.word);
-            ash_token_destroy(&right);
-        }
-    }
-    else if (token != NULL) {
-        node = ash_condition_new(state, ASH_CONDITION_WORD, location);
-        if (node != NULL)
-            (void)ash_condition_take_word(node, &left.word);
-    }
-    ash_token_destroy(&left);
-    return node;
-}
-
-static struct ash_condition* ash_parse_condition_chain(struct ash_conditional_parse* state, unsigned depth,
-                                                       bool conjunction) {
-    struct ash_parser* parser = state->parser;
-    struct ash_condition* left = conjunction ? ash_parse_condition_atom(state, depth) :
-        ash_parse_condition_chain(state, depth, true);
-    while (left != NULL) {
-        ash_parser_skip_newlines(parser);
-        struct ash_token* token = ash_parser_peek(parser);
-        if (token == NULL || token->kind != (conjunction ? ASH_TOKEN_AND_IF : ASH_TOKEN_OR_IF))
-            break;
-        struct ash_source_location location = token->location;
-        ash_parser_discard_token(parser);
-        struct ash_condition* right = conjunction ? ash_parse_condition_atom(state, depth) :
-            ash_parse_condition_chain(state, depth, true);
-        left = ash_condition_join(state, conjunction ? ASH_CONDITION_AND : ASH_CONDITION_OR,
-                                  location, left, right);
-    }
-    return left;
-}
-
-static struct ash_condition* ash_parse_condition_or(struct ash_conditional_parse* state, unsigned depth) {
-    return ash_parse_condition_chain(state, depth, false);
 }
 
 static bool ash_parser_take_trailing_redirections(struct ash_parser*, struct ash_ast*);
 
 static struct ash_ast* ash_parse_conditional_command(struct ash_parser* parser,
                                                     struct ash_source_location location) {
-    ash_parser_discard_token(parser);
-    struct ash_condition* root = ash_parse_condition_or(&(struct ash_conditional_parse){.parser = parser}, 0);
+    struct ash_condition* root = ash_parse_condition(parser, location);
     if (root == NULL)
         return NULL;
-    struct ash_token* next = ash_parser_peek(parser);
-    if (!ash_token_spelling(next, "]]")) {
-        ash_parser_fail(parser, ash_parser_at_end(parser) ? ASH_PARSER_INCOMPLETE : ASH_PARSER_ERROR,
-                        next != NULL ? next->location : location, "unsupported conditional operator or missing ']]'");
-        ash_condition_destroy(root);
-        return NULL;
-    }
-    ash_parser_discard_token(parser);
     struct ash_ast* node = ash_ast_create(ASH_AST_CONDITIONAL_COMMAND, location);
     if (node == NULL) {
         ash_parser_fail(parser, ASH_PARSER_ERROR, location, "out of memory");
@@ -1713,6 +1552,15 @@ static struct ash_ast* ash_parse_list(
         if (ash_parser_at_end(parser) || ash_parser_at_stop(parser, stop)) {
             if (stop->require_separator && !had_separator) {
                 token = ash_parser_peek(parser);
+                /* In Bash, ]] itself delimits a following closing keyword,
+                 * but not if a redirection intervenes. Check the final
+                 * command, including the RHS of pipelines and AND-OR lists. */
+                const struct ash_ast* chain = node->value.list.entries[node->value.list.count - 1u].command;
+                const struct ash_ast* pipeline = chain->value.and_or.pipelines[chain->value.and_or.count - 1u];
+                const struct ash_ast* last = pipeline->value.pipeline.commands[pipeline->value.pipeline.count - 1u];
+                if (last->kind == ASH_AST_CONDITIONAL_COMMAND && last->trailing_redirection_count == 0 &&
+                    ash_parser_reserved_word(token) != ASH_RESERVED_NONE)
+                    break;
                 ash_parser_fail(
                     parser,
                     ash_parser_required_token_result(parser, token),

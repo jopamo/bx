@@ -109,6 +109,7 @@ bool ash_var_set_caller(
 );
 size_t ash_var_optind_offset(const struct ash_shell* shell);
 bool ash_var_set_optind(struct ash_shell* shell, const char* value, size_t offset);
+bool ash_var_declare_scalar(struct ash_shell* shell, const char* name, size_t length, const char* value, uint32_t attributes);
 bool ash_var_set_local(
     struct ash_shell* shell,
     const char* name,

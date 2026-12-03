@@ -500,13 +500,13 @@ static bool ash_expand_part(
     );
 }
 
-static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buffer* output, const char* text, size_t length, bool quoted, enum ash_pattern_domain domain, bool* pending_escape) {
-    bool bash_pathname = domain == ASH_PATTERN_PATHNAME && ash_shell_policy_is_bash(&shell->policy);
+static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buffer* output, const char* text, size_t length, bool quoted, enum ash_pattern_purpose purpose, bool* pending_escape) {
+    bool bash_pathname = purpose == ASH_PATTERN_PATHNAME_EXPANSION && ash_shell_policy_is_bash(&shell->policy);
     for (size_t i = 0u; i < length; i++) {
         char character = text[i];
         if (quoted &&
             (character == '\\' || character == '*' || character == '?' || character == '[' || character == ']' || character == '!' || character == '^' || character == '-' || character == '.' ||
-             character == '=' || character == ':') &&
+             character == '=' || character == ':' || (purpose == ASH_PATTERN_CONDITIONAL && strchr("@+()|", character) != NULL)) &&
             (!*pending_escape || bash_pathname)) {
             /* Bash quotes pathname metacharacters independently of backslashes
              * supplied by an expansion. String patterns can reuse the pending escape. */
@@ -575,9 +575,9 @@ static void ash_ere_consume(struct ash_match_cursor* cursor, char c) {
     }
 }
 
-static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, bool regex, struct ash_match_cursor* cursor) {
-    if (!regex)
-        return ash_append_pattern_span(shell, out, text, length, quoted, ASH_PATTERN_STRING, &cursor->glob_escape);
+static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, enum ash_expansion_context context, struct ash_match_cursor* cursor) {
+    if (context != ASH_EXPANSION_REGEX)
+        return ash_append_pattern_span(shell, out, text, length, quoted, context == ASH_EXPANSION_CONDITIONAL_PATTERN ? ASH_PATTERN_CONDITIONAL : ASH_PATTERN_CASE, &cursor->glob_escape);
     for (size_t i = 0; i < length; i++) {
         if (quoted && (cursor->ere == ASH_ERE_TEXT || cursor->ere == ASH_ERE_ESCAPED) && strchr("\\.^$[]()|*+?{}", text[i]) != NULL) {
             if (!ash_expansion_append_char(shell, out, '\\'))
@@ -1089,14 +1089,14 @@ struct ash_assignment_output {
     struct bx_text_buffer* buffer;
     struct ash_expansion_components* components;
     struct ash_match_cursor* match;
-    bool regex;
+    enum ash_expansion_context context;
 };
 
 static bool ash_assignment_span(struct ash_shell* shell, const struct ash_assignment_output* output, const char* text, size_t length, bool quoted) {
     if (length == 0u && !quoted)
         return true;
     if (output->match != NULL)
-        return ash_append_match_span(shell, output->buffer, text, length, quoted, output->regex, output->match);
+        return ash_append_match_span(shell, output->buffer, text, length, quoted, output->context, output->match);
     if (output->buffer != NULL)
         return ash_expansion_append_span(shell, output->buffer, text, length);
     struct bx_text_buffer span = {0};
@@ -1318,7 +1318,7 @@ static bool ash_operand_capture(struct ash_shell* shell, struct ash_operand_fram
     if (length == 0u)
         return true;
     if (owner->word_context == ASH_WORD_PATTERN) {
-        return ash_append_pattern_span(shell, &owner->capture, text, length, quoted, ASH_PATTERN_STRING, &owner->capture_escape);
+        return ash_append_pattern_span(shell, &owner->capture, text, length, quoted, ASH_PATTERN_PARAMETER_REMOVE, &owner->capture_escape);
     }
     return ash_expansion_append_span(shell, &owner->capture, text, length);
 }
@@ -1711,14 +1711,13 @@ static bool ash_expand_buffers(struct ash_shell* shell,
     if (!ash_expansion_refresh_state(shell)) {
         return false;
     }
-    bool regex = context == ASH_EXPANSION_REGEX;
     struct ash_match_cursor match = {0};
     bool literal_substitutions = context == ASH_EXPANSION_TRACE || (context == ASH_EXPANSION_PROMPT && !ash_shell_policy_allows_prompt_substitutions(&shell->policy));
     struct ash_operand_frames frames;
     bool declaration = context == ASH_EXPANSION_DECLARATION;
     bool assignment = context == ASH_EXPANSION_ASSIGNMENT || declaration;
     bool assignment_scalar = (assignment || context == ASH_EXPANSION_HERE_STRING) && ash_shell_policy_is_bash(&shell->policy);
-    bool comparison = context == ASH_EXPANSION_COMPARISON || context == ASH_EXPANSION_PATTERN || regex;
+    bool comparison = context == ASH_EXPANSION_COMPARISON || context == ASH_EXPANSION_PATTERN || context == ASH_EXPANSION_CONDITIONAL_PATTERN || context == ASH_EXPANSION_REGEX;
     enum ash_list_context list_context = assignment_scalar ? ASH_LIST_ASSIGNMENT : comparison ? ASH_LIST_UNSPLIT : ASH_LIST_ARGUMENT;
     enum ash_tilde_positions positions = ASH_TILDE_LEADING;
     if (context == ASH_EXPANSION_HERE_STRING)
@@ -1726,7 +1725,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
     else if (assignment || (comparison && ash_bash_assignment_tildes(shell, word)))
         positions = ASH_TILDE_AFTER_EQUALS;
     ash_operand_frames_init(&frames, word, positions, list_context);
-    struct ash_assignment_output assignment_output = {.buffer = pattern != NULL ? pattern : value, .match = pattern != NULL ? &match : NULL, .regex = regex};
+    struct ash_assignment_output assignment_output = {.buffer = pattern != NULL ? pattern : value, .match = pattern != NULL ? &match : NULL, .context = context};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
         const struct ash_word* active_word = ash_operand_frame_word(frame);
@@ -1742,7 +1741,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
                 goto fail;
             }
             bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_span(shell, result_value, prefix.value, prefix.value_length)) &&
-                                                            (result_pattern == NULL || ash_append_match_span(shell, result_pattern, prefix.value, prefix.value_length, true, regex, &match)) &&
+                                                            (result_pattern == NULL || ash_append_match_span(shell, result_pattern, prefix.value, prefix.value_length, true, context, &match)) &&
                                                             ash_operand_capture(shell, &frames, prefix.value, prefix.value_length, true));
             free(prefix.owned);
             if (!prefix_appended) {
@@ -1765,7 +1764,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             bool appended = ash_operand_frames_complete(shell, &frames, &completion);
             if (appended && completion.produced && frames.values[frames.count - 1u].capture_index == SIZE_MAX) {
                 appended = (value == NULL || ash_expansion_append_span(shell, value, completion.text, completion.length)) &&
-                           (pattern == NULL || ash_append_match_span(shell, pattern, completion.text, completion.length, completion.quoted, regex, &match));
+                           (pattern == NULL || ash_append_match_span(shell, pattern, completion.text, completion.length, completion.quoted, context, &match));
             }
             bx_text_buffer_destroy(&completion.owned);
             if (!appended) {
@@ -1806,7 +1805,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
                 selection.kind == ASH_PARAMETER_SELECTED_WORD
                     ? ash_operand_frames_push(shell, &frames, &selection)
                     : ((result_value == NULL || ash_expansion_append_span(shell, result_value, selection.value.data, selection.value.length)) &&
-                       (result_pattern == NULL || ash_append_match_span(shell, result_pattern, selection.value.data, selection.value.length, ash_word_part_is_quoted(part), regex, &match)) &&
+                       (result_pattern == NULL || ash_append_match_span(shell, result_pattern, selection.value.data, selection.value.length, ash_word_part_is_quoted(part), context, &match)) &&
                        ash_operand_capture(shell, &frames, selection.value.data, selection.value.length, ash_word_part_is_quoted(part)));
             ash_parameter_selection_destroy(&selection);
             if (!appended) {
@@ -1823,7 +1822,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         }
 
         bool appended = (result_value == NULL || ash_expansion_append_span(shell, result_value, component.data, component.length)) &&
-                        (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex, &match));
+                        (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), context, &match));
         if (document != NULL && appended) {
             if (ash_word_part_is_parameter(part, '@'))
                 frame->document_at = true;
@@ -1966,7 +1965,7 @@ bool ash_expand(struct ash_shell* shell, const struct ash_word* word, enum ash_e
     *output_word = NULL;
     struct bx_text_buffer output;
     bx_text_buffer_init(&output);
-    bool pattern = context == ASH_EXPANSION_PATTERN || context == ASH_EXPANSION_REGEX;
+    bool pattern = context == ASH_EXPANSION_PATTERN || context == ASH_EXPANSION_REGEX || context == ASH_EXPANSION_CONDITIONAL_PATTERN;
     if (!ash_expand_buffers(shell, word, pattern ? NULL : &output, pattern ? &output : NULL, context, NULL, substitution_status)) {
         bx_text_buffer_destroy(&output);
         return false;
@@ -2008,13 +2007,15 @@ bool ash_expand_prompt(struct ash_shell* shell, const char* name, const char* pr
     return valid;
 }
 
-bool ash_expand_case_pattern(struct ash_shell* shell, const struct ash_word* word, const char* value, bool* matched) {
+static bool ash_expand_string_pattern(struct ash_shell* shell, const struct ash_word* word, const char* value, bool* matched, enum ash_pattern_purpose purpose) {
     *matched = false;
     char* expanded = NULL;
-    if (!ash_expand(shell, word, ASH_EXPANSION_PATTERN, &expanded, NULL)) {
+    if (!ash_expand(shell, word, purpose == ASH_PATTERN_CONDITIONAL ? ASH_EXPANSION_CONDITIONAL_PATTERN : ASH_EXPANSION_PATTERN, &expanded, NULL)) {
         return false;
     }
-    const struct ash_pattern_options options = {.purpose = ASH_PATTERN_CASE, .domain = ASH_PATTERN_STRING, .flags = ash_expansion_pattern_flags(shell, ASH_PATTERN_STRING)};
+    struct ash_pattern_options options = {.purpose = purpose, .domain = ASH_PATTERN_STRING, .flags = ash_expansion_pattern_flags(shell, ASH_PATTERN_STRING)};
+    if (purpose == ASH_PATTERN_CONDITIONAL)
+        options.flags |= ASH_PATTERN_EXTGLOB;
     struct ash_pattern pattern = {0};
     enum ash_pattern_compile_result compiled = ash_pattern_compile(expanded, strlen(expanded), &options, &pattern);
     free(expanded);
@@ -2022,21 +2023,33 @@ bool ash_expand_case_pattern(struct ash_shell* shell, const struct ash_word* wor
         if (compiled == ASH_PATTERN_COMPILE_NO_MEMORY) {
             return ash_expansion_oom(shell);
         }
-        ash_diag_expansion(shell, "invalid case pattern");
+        ash_diag_expansion(shell, "invalid %s pattern", purpose == ASH_PATTERN_CASE ? "case" : "conditional");
         return ash_expansion_infrastructure_failure(shell);
     }
     enum ash_pattern_match_result result = ash_pattern_match(&pattern, value);
     int error = errno;
     ash_pattern_destroy(&pattern);
     if (result != ASH_PATTERN_MATCH && result != ASH_PATTERN_NO_MATCH) {
+        if (result == ASH_PATTERN_MATCH_UNSUPPORTED && purpose == ASH_PATTERN_CONDITIONAL) {
+            ash_diag(shell, "unsupported conditional pattern");
+            return false; /* The conditional returns 2; expansion itself succeeded. */
+        }
         if (result == ASH_PATTERN_MATCH_ERROR && error == ENOMEM) {
             return ash_expansion_oom(shell);
         }
-        ash_diag_expansion(shell, "case pattern matching failed");
+        ash_diag_expansion(shell, "%s pattern matching failed", purpose == ASH_PATTERN_CASE ? "case" : "conditional");
         return ash_expansion_infrastructure_failure(shell);
     }
     *matched = result == ASH_PATTERN_MATCH;
     return true;
+}
+
+bool ash_expand_case_pattern(struct ash_shell* shell, const struct ash_word* word, const char* value, bool* matched) {
+    return ash_expand_string_pattern(shell, word, value, matched, ASH_PATTERN_CASE);
+}
+
+bool ash_expand_conditional_pattern(struct ash_shell* shell, const struct ash_word* word, const char* value, bool* matched) {
+    return ash_expand_string_pattern(shell, word, value, matched, ASH_PATTERN_CONDITIONAL);
 }
 
 bool ash_expand_word(
@@ -2194,7 +2207,7 @@ static bool ash_split_candidate_emit(struct ash_shell* shell, struct ash_split_c
 static bool ash_split_candidate_append(struct ash_shell* shell, struct ash_split_candidate* candidate, bool pattern, const char* text, size_t length, bool quoted) {
     size_t start = candidate->pattern.length;
     if (!ash_expansion_append_span(shell, &candidate->value, text, length) ||
-        (pattern && !ash_append_pattern_span(shell, &candidate->pattern, text, length, quoted, ASH_PATTERN_PATHNAME, &candidate->pattern_escape))) {
+        (pattern && !ash_append_pattern_span(shell, &candidate->pattern, text, length, quoted, ASH_PATTERN_PATHNAME_EXPANSION, &candidate->pattern_escape))) {
         return false;
     }
     if (candidate->pattern.length > start)

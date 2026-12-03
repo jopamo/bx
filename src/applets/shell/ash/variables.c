@@ -499,6 +499,32 @@ bool ash_var_set(
     );
 }
 
+/* An omitted initializer is not an empty-string assignment: keep an
+ * existing binding, or shadow the outer value with an unset scalar. */
+bool ash_var_declare_scalar(struct ash_shell* shell, const char* name, size_t length, const char* value, uint32_t attributes) {
+    struct ash_scope* owner = NULL;
+    struct ash_var* visible = ash_var_find_len(shell, name, length, &owner);
+    struct ash_scope* target = ash_scope_current_function(shell);
+    if (target == NULL)
+        target = owner != NULL ? owner : ash_scope_global(shell);
+    else {
+        attributes |= ASH_VAR_ATTR_LOCAL;
+        if (owner != NULL && owner->kind == ASH_SCOPE_GLOBAL && !ash_var_writable(shell, visible, ASH_WRITE_BUILTIN))
+            return false;
+        if (visible != NULL) {
+            attributes |= visible->attributes & ASH_VAR_ATTR_EXPORT;
+            if (owner->kind == ASH_SCOPE_TEMPORARY_ASSIGNMENT && value == NULL)
+                value = ash_var_stored_scalar(visible);
+        }
+    }
+    struct ash_var* binding = ash_var_find_in_scope(target, name, length);
+    if (value != NULL || (binding == NULL && target->kind == ASH_SCOPE_GLOBAL))
+        return ash_var_store(shell, target, binding, ASH_WRITE_BUILTIN, name, length, value, attributes, false);
+    if (binding == NULL)
+        return ash_var_create_in_scope(shell, target, name, length, NULL, attributes);
+    return (attributes & ~binding->attributes) == 0u || ash_var_change_attributes(shell, binding, attributes, 0u);
+}
+
 bool ash_var_set_local(
     struct ash_shell* shell,
     const char* name,
@@ -665,6 +691,15 @@ bool ash_var_unset(struct ash_shell* shell, const char* name) {
     }
     if ((var->attributes & ASH_VAR_ATTR_READONLY) != 0u) {
         return ash_var_readonly_error(shell, var, ASH_WRITE_BUILTIN);
+    }
+    /* Unsetting our own local must not expose the caller to subsequent
+     * assignments. The function frame retains an unset scalar until pop. */
+    if ((var->attributes & ASH_VAR_ATTR_LOCAL) != 0u && owner == ash_scope_current_function(shell)) {
+        ash_var_forget_paths(owner, name, name_length);
+        ash_value_destroy(&var->value);
+        var->attributes = ASH_VAR_ATTR_LOCAL;
+        var->option_offset = 0u;
+        return ash_var_publish_visible(shell, name, name_length);
     }
     struct ash_var** link = &owner->variables;
     while (*link != NULL) {

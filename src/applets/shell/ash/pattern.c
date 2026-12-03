@@ -9,7 +9,7 @@
 #include <wctype.h>
 
 #include "applets/shell/ash/character.h"
-#include "applets/shell/ash/pattern.h"
+#include "applets/shell/ash/pattern_internal.h"
 #include "lib/glob_syntax.h"
 
 struct ash_pattern_compiler {
@@ -367,13 +367,26 @@ static int ash_pattern_compile_sequence(
                 character,
                 &extglob_operator
             )) {
+            size_t opening = compiler->position;
+            uint32_t features = compiler->required_features;
             if (ash_pattern_compile_extglob(
                     compiler,
                     sequence,
                     extglob_operator,
                     nesting
                 ) != 0) {
-                return -1;
+                /* An expanded [[ RHS need not be well-formed shell source.
+                 * An unclosed group matches its remaining spelling literally;
+                 * don't reinterpret wildcards in the tail. */
+                if (nesting != 0u || compiler->options.purpose != ASH_PATTERN_CONDITIONAL ||
+                    errno != EINVAL || compiler->position != compiler->length)
+                    return -1;
+                compiler->required_features = features;
+                compiler->unmatched_escape = false;
+                for (size_t i = opening; i < compiler->length; ++i) {
+                    if (ash_pattern_append_literal(sequence, i, compiler->input[i], &literal_capacity) != 0)
+                        return -1;
+                }
             }
             continue;
         }
@@ -394,7 +407,8 @@ static int ash_pattern_compile_sequence(
         if (character == '*') {
             size_t star_count = 1u;
             while (compiler->position < compiler->length &&
-                   compiler->input[compiler->position] == '*') {
+                   compiler->input[compiler->position] == '*' &&
+                   !((compiler->options.flags & ASH_PATTERN_EXTGLOB) && compiler->position + 1 < compiler->length && compiler->input[compiler->position + 1] == '(')) {
                 compiler->position++;
                 star_count++;
             }
@@ -530,7 +544,7 @@ enum ash_pattern_compile_result ash_pattern_compile(
     return ASH_PATTERN_COMPILE_OK;
 }
 
-static size_t ash_pattern_character(const char* text, wint_t* character) {
+size_t ash_pattern_character(const char* text, wint_t* character) {
     if (MB_CUR_MAX == 1u) {
         *character = (unsigned char)*text;
         return *text != '\0' ? 1u : 0u;
@@ -811,7 +825,7 @@ static enum ash_pattern_match_result ash_pattern_symbol_range(const struct ash_b
     return ash_pattern_classify(range, single, flags);
 }
 
-static enum ash_pattern_match_result ash_pattern_bracket(const struct ash_pattern_span* span, const char* single, wint_t character, bool fold, int flags, bool bash_names) {
+enum ash_pattern_match_result ash_pattern_bracket(const struct ash_pattern_span* span, const char* single, wint_t character, bool fold, int flags, bool bash_names) {
     /* Bash tests each class as a member. An unknown name must not hide a
      * later match or turn a negated bracket into an unconditional mismatch. */
     if ((MB_CUR_MAX == 1u || (character != WEOF && ash_pattern_valid_span(span->text, span->length))) && strchr(span->text, '\\') == NULL && strstr(span->text, "[.") == NULL &&
@@ -929,8 +943,7 @@ enum ash_pattern_match_result ash_pattern_match(
         return ASH_PATTERN_MATCH_ERROR;
     }
     if ((pattern->required_features &
-        (ASH_PATTERN_REQUIRES_EXTGLOB |
-         ASH_PATTERN_REQUIRES_GLOBSTAR |
+        (ASH_PATTERN_REQUIRES_GLOBSTAR |
          ASH_PATTERN_REQUIRES_ASCII_RANGES)) != 0u) {
         return ASH_PATTERN_MATCH_UNSUPPORTED;
     }
@@ -950,6 +963,12 @@ enum ash_pattern_match_result ash_pattern_match(
 
     if (pattern->unmatched_escape)
         return ASH_PATTERN_NO_MATCH;
+
+    if (pattern->required_features & ASH_PATTERN_REQUIRES_EXTGLOB) {
+        if (pattern->options.domain != ASH_PATTERN_STRING)
+            return ASH_PATTERN_MATCH_UNSUPPORTED;
+        return ash_pattern_match_extglob(pattern, value, fold, flags);
+    }
 
     const char* start = value;
     const char* retry = NULL;

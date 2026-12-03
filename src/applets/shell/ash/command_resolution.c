@@ -19,6 +19,9 @@ static const struct ash_builtin_definition ash_builtins[] = {
     {"builtin", ASH_BUILTIN_BUILTIN},
     {"continue", ASH_BUILTIN_CONTINUE},
     {"command", ASH_BUILTIN_COMMAND},
+    {"declare", ASH_BUILTIN_DECLARE},
+    {"typeset", ASH_BUILTIN_DECLARE},
+    {"local", ASH_BUILTIN_LOCAL},
     {"eval", ASH_BUILTIN_EVAL},
     {"exec", ASH_BUILTIN_EXEC},
     {"exit", ASH_BUILTIN_EXIT},
@@ -65,6 +68,8 @@ static enum ash_command_resolution_kind ash_builtin_resolution_kind(
         case ASH_BUILTIN_TIMES:
         case ASH_BUILTIN_TRAP:
             return ASH_COMMAND_SPECIAL_BUILTIN;
+        case ASH_BUILTIN_DECLARE:
+        case ASH_BUILTIN_LOCAL:
         case ASH_BUILTIN_ALIAS:
         case ASH_BUILTIN_BUILTIN:
         case ASH_BUILTIN_CD:
@@ -94,7 +99,8 @@ static const struct ash_builtin_definition* ash_builtin_find(const struct ash_sh
          i < sizeof(ash_builtins) / sizeof(ash_builtins[0]);
          i++) {
         if (strcmp(name, ash_builtins[i].name) == 0) {
-            if ((ash_builtins[i].builtin == ASH_BUILTIN_BUILTIN || ash_builtins[i].builtin == ASH_BUILTIN_LET) && (shell == NULL || !ash_shell_policy_is_bash(&shell->policy)))
+            enum ash_builtin_kind kind = ash_builtins[i].builtin;
+            if ((kind == ASH_BUILTIN_BUILTIN || kind == ASH_BUILTIN_LET || kind == ASH_BUILTIN_DECLARE || kind == ASH_BUILTIN_LOCAL) && (shell == NULL || !ash_shell_policy_is_bash(&shell->policy)))
                 return NULL;
             return &ash_builtins[i];
         }
@@ -375,5 +381,8 @@ bool ash_command_resolution_is_builtin(
 }
 
 bool ash_command_resolution_is_declaration_utility(const struct ash_command_resolution* resolution) {
-    return ash_command_resolution_is_builtin(resolution) && (resolution->target.builtin == ASH_BUILTIN_EXPORT || resolution->target.builtin == ASH_BUILTIN_READONLY);
+    if (!ash_command_resolution_is_builtin(resolution))
+        return false;
+    enum ash_builtin_kind kind = resolution->target.builtin;
+    return kind == ASH_BUILTIN_EXPORT || kind == ASH_BUILTIN_READONLY || kind == ASH_BUILTIN_DECLARE || kind == ASH_BUILTIN_LOCAL;
 }
