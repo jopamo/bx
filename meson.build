@@ -238,7 +238,7 @@ acl_dep = dependency('libacl', static : use_static_binary)
 fetch_enabled = get_option('fetch')
 if fetch_enabled
   libcurl_dep = dependency('libcurl', static : use_static_binary)
-  fetch_html_source_dep = dependency('liblexa2', version : '>=0.6.17', static : use_static_binary)
+  fetch_html_source_dep = dependency('liblexa2', version : '>=0.6.18', static : use_static_binary)
 endif
 
 if host_machine.system() != 'linux'
