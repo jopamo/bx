@@ -484,8 +484,16 @@ static lxa2_status visit_attributes(void* context, lxa2_span tag,
             continue;
         }
         if (base ? (!v->base || v->base_seen) : (!v->link && !v->rewrite)) continue;
-        char* url = strndup(a->value.size ? (const char*)a->value.data : "", a->value.size);
-        if (!url) return LXA2_NOMEM;
+        /* Callbacks borrow a terminated string; tokenizer spans need not be terminated. */
+        char local[256];
+        char* url = local;
+        if (a->value.size < sizeof(local)) {
+            if (a->value.size) memcpy(local, a->value.data, a->value.size);
+            local[a->value.size] = '\0';
+        } else {
+            url = strndup((const char*)a->value.data, a->value.size);
+            if (!url) return LXA2_NOMEM;
+        }
         lxa2_status st = LXA2_OK;
         if (base) {
             v->base_seen = true;
@@ -497,7 +505,7 @@ static lxa2_status visit_attributes(void* context, lxa2_span tag,
             if (replacement) st = replace_attribute(v, a, replacement);
             free(replacement);
         }
-        free(url);
+        if (url != local) free(url);
         if (st != LXA2_OK) return st;
     }
     return LXA2_OK;
