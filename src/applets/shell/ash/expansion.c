@@ -523,14 +523,70 @@ static bool ash_append_pattern_span(struct ash_shell* shell, struct bx_text_buff
     return true;
 }
 
-static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, bool regex, bool* pending_escape) {
+/* One ERE can span several shell word parts. Within a bracket expression
+ * a backslash is itself a member, not a quoting operator. Leave validity
+ * checks to regcomp. */
+struct ash_match_cursor {
+    bool glob_escape;
+    enum {
+        ASH_ERE_TEXT, ASH_ERE_ESCAPED, ASH_ERE_OPEN, ASH_ERE_NEGATED,
+        ASH_ERE_MEMBER, ASH_ERE_MEMBER_OPEN, ASH_ERE_NAMED, ASH_ERE_NAMED_END
+    } ere;
+    char delimiter; /* ':', '=' or '.' of a POSIX bracket element */
+};
+
+static void ash_ere_consume(struct ash_match_cursor* cursor, char c) {
+    switch (cursor->ere) {
+    case ASH_ERE_TEXT:
+        if (c == '[')
+            cursor->ere = ASH_ERE_OPEN;
+        else if (c == '\\')
+            cursor->ere = ASH_ERE_ESCAPED;
+        break;
+    case ASH_ERE_ESCAPED:
+        cursor->ere = ASH_ERE_TEXT;
+        break;
+    case ASH_ERE_OPEN:
+    case ASH_ERE_NEGATED:
+        /* A leading ']' (also after '^') is an ordinary member. */
+        if (cursor->ere == ASH_ERE_OPEN && c == '^')
+            cursor->ere = ASH_ERE_NEGATED;
+        else
+            cursor->ere = c == '[' ? ASH_ERE_MEMBER_OPEN : ASH_ERE_MEMBER;
+        break;
+    case ASH_ERE_MEMBER:
+    case ASH_ERE_MEMBER_OPEN:
+        if (cursor->ere == ASH_ERE_MEMBER_OPEN && (c == ':' || c == '=' || c == '.')) {
+            cursor->delimiter = c;
+            cursor->ere = ASH_ERE_NAMED;
+        }
+        else if (c == ']')
+            cursor->ere = ASH_ERE_TEXT;
+        else
+            cursor->ere = c == '[' ? ASH_ERE_MEMBER_OPEN : ASH_ERE_MEMBER;
+        break;
+    case ASH_ERE_NAMED:
+    case ASH_ERE_NAMED_END:
+        if (cursor->ere == ASH_ERE_NAMED_END && c == ']')
+            cursor->ere = ASH_ERE_MEMBER;
+        else
+            cursor->ere = c == cursor->delimiter ? ASH_ERE_NAMED_END : ASH_ERE_NAMED;
+        break;
+    }
+}
+
+static bool ash_append_match_span(struct ash_shell* shell, struct bx_text_buffer* out, const char* text, size_t length, bool quoted, bool regex, struct ash_match_cursor* cursor) {
     if (!regex)
-        return ash_append_pattern_span(shell, out, text, length, quoted, ASH_PATTERN_STRING, pending_escape);
+        return ash_append_pattern_span(shell, out, text, length, quoted, ASH_PATTERN_STRING, &cursor->glob_escape);
     for (size_t i = 0; i < length; i++) {
-        if (quoted && strchr("\\.^$[]()|*+?{}", text[i]) != NULL && !ash_expansion_append_char(shell, out, '\\'))
-            return false;
+        if (quoted && (cursor->ere == ASH_ERE_TEXT || cursor->ere == ASH_ERE_ESCAPED) && strchr("\\.^$[]()|*+?{}", text[i]) != NULL) {
+            if (!ash_expansion_append_char(shell, out, '\\'))
+                return false;
+            ash_ere_consume(cursor, '\\');
+        }
         if (!ash_expansion_append_char(shell, out, text[i]))
             return false;
+        ash_ere_consume(cursor, text[i]);
     }
     return true;
 }
@@ -1032,15 +1088,15 @@ static bool ash_bash_assignment_tildes(const struct ash_shell* shell, const stru
 struct ash_assignment_output {
     struct bx_text_buffer* buffer;
     struct ash_expansion_components* components;
-    bool* pattern_escape;
+    struct ash_match_cursor* match;
     bool regex;
 };
 
 static bool ash_assignment_span(struct ash_shell* shell, const struct ash_assignment_output* output, const char* text, size_t length, bool quoted) {
     if (length == 0u && !quoted)
         return true;
-    if (output->pattern_escape != NULL)
-        return ash_append_match_span(shell, output->buffer, text, length, quoted, output->regex, output->pattern_escape);
+    if (output->match != NULL)
+        return ash_append_match_span(shell, output->buffer, text, length, quoted, output->regex, output->match);
     if (output->buffer != NULL)
         return ash_expansion_append_span(shell, output->buffer, text, length);
     struct bx_text_buffer span = {0};
@@ -1656,7 +1712,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         return false;
     }
     bool regex = context == ASH_EXPANSION_REGEX;
-    bool pattern_escape = false;
+    struct ash_match_cursor match = {0};
     bool literal_substitutions = context == ASH_EXPANSION_TRACE || (context == ASH_EXPANSION_PROMPT && !ash_shell_policy_allows_prompt_substitutions(&shell->policy));
     struct ash_operand_frames frames;
     bool declaration = context == ASH_EXPANSION_DECLARATION;
@@ -1670,7 +1726,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
     else if (assignment || (comparison && ash_bash_assignment_tildes(shell, word)))
         positions = ASH_TILDE_AFTER_EQUALS;
     ash_operand_frames_init(&frames, word, positions, list_context);
-    struct ash_assignment_output assignment_output = {.buffer = pattern != NULL ? pattern : value, .pattern_escape = pattern != NULL ? &pattern_escape : NULL, .regex = regex};
+    struct ash_assignment_output assignment_output = {.buffer = pattern != NULL ? pattern : value, .match = pattern != NULL ? &match : NULL, .regex = regex};
     while (frames.count != 0u) {
         struct ash_operand_frame* frame = &frames.values[frames.count - 1u];
         const struct ash_word* active_word = ash_operand_frame_word(frame);
@@ -1686,7 +1742,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
                 goto fail;
             }
             bool prefix_appended = prefix.value == NULL || ((result_value == NULL || ash_expansion_append_span(shell, result_value, prefix.value, prefix.value_length)) &&
-                                                            (result_pattern == NULL || ash_append_match_span(shell, result_pattern, prefix.value, prefix.value_length, true, regex, &pattern_escape)) &&
+                                                            (result_pattern == NULL || ash_append_match_span(shell, result_pattern, prefix.value, prefix.value_length, true, regex, &match)) &&
                                                             ash_operand_capture(shell, &frames, prefix.value, prefix.value_length, true));
             free(prefix.owned);
             if (!prefix_appended) {
@@ -1709,7 +1765,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
             bool appended = ash_operand_frames_complete(shell, &frames, &completion);
             if (appended && completion.produced && frames.values[frames.count - 1u].capture_index == SIZE_MAX) {
                 appended = (value == NULL || ash_expansion_append_span(shell, value, completion.text, completion.length)) &&
-                           (pattern == NULL || ash_append_match_span(shell, pattern, completion.text, completion.length, completion.quoted, regex, &pattern_escape));
+                           (pattern == NULL || ash_append_match_span(shell, pattern, completion.text, completion.length, completion.quoted, regex, &match));
             }
             bx_text_buffer_destroy(&completion.owned);
             if (!appended) {
@@ -1750,7 +1806,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
                 selection.kind == ASH_PARAMETER_SELECTED_WORD
                     ? ash_operand_frames_push(shell, &frames, &selection)
                     : ((result_value == NULL || ash_expansion_append_span(shell, result_value, selection.value.data, selection.value.length)) &&
-                       (result_pattern == NULL || ash_append_match_span(shell, result_pattern, selection.value.data, selection.value.length, ash_word_part_is_quoted(part), regex, &pattern_escape)) &&
+                       (result_pattern == NULL || ash_append_match_span(shell, result_pattern, selection.value.data, selection.value.length, ash_word_part_is_quoted(part), regex, &match)) &&
                        ash_operand_capture(shell, &frames, selection.value.data, selection.value.length, ash_word_part_is_quoted(part)));
             ash_parameter_selection_destroy(&selection);
             if (!appended) {
@@ -1767,7 +1823,7 @@ static bool ash_expand_buffers(struct ash_shell* shell,
         }
 
         bool appended = (result_value == NULL || ash_expansion_append_span(shell, result_value, component.data, component.length)) &&
-                        (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex, &pattern_escape));
+                        (result_pattern == NULL || ash_append_match_span(shell, result_pattern, component.data, component.length, ash_word_part_is_quoted(part), regex, &match));
         if (document != NULL && appended) {
             if (ash_word_part_is_parameter(part, '@'))
                 frame->document_at = true;
