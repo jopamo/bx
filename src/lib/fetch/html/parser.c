@@ -429,8 +429,11 @@ static lxa2_status append_output(HtmlVisit* visit, const char* data, size_t size
     return bx_text_buffer_append_span(&visit->output, data, size) ? LXA2_OK : LXA2_NOMEM;
 }
 
-/* Emit only representable replacements. ASCII is common to the supported
- * legacy encodings; never splice UTF-8 bytes into one of those documents. */
+static lxa2_status append_value(void* context, lxa2_span bytes) {
+    return append_output(context, (const char*)bytes.data, bytes.size);
+}
+
+/* Attribute names and quote delimiters are ASCII. */
 static lxa2_status write_ascii(HtmlVisit* v, const char* data, size_t size) {
     bool be = v->cursor.encoding == LXA2_SOURCE_UTF16BE;
     if (!be && v->cursor.encoding != LXA2_SOURCE_UTF16LE) return append_output(v, data, size);
@@ -458,17 +461,9 @@ static lxa2_status replace_attribute(HtmlVisit* v, const lxa2_html_attr* attr, c
     st = append_output(v, (const char*)v->cursor.input.data + v->copied, begin - v->copied);
     if (st == LXA2_OK) st = write_ascii(v, (const char*)attr->name.data, attr->name.size);
     if (st == LXA2_OK) st = write_ascii(v, "=\"", 2);
-    while (st == LXA2_OK && *value) {
-        size_t n = strcspn(value, "<&\"\r\n");
-        for (size_t i = 0; i < n; ++i)
-            if ((unsigned char)value[i] >= 128) return LXA2_UNSUPPORTED;
-        st = write_ascii(v, value, n);
-        value += n;
-        if (!*value || st != LXA2_OK) break;
-        const char* escape = *value == '<' ? "&lt;" : *value == '&' ? "&amp;" :
-                             *value == '"' ? "&quot;" : *value == '\r' ? "&#xd;" : "&#xa;";
-        st = write_ascii(v, escape, strlen(escape));
-        ++value;
+    if (st == LXA2_OK) {
+        lxa2_span utf8 = {(const unsigned char*)value, strlen(value)};
+        st = lxa2_html_source_escape_value(v->cursor.encoding, utf8, append_value, v);
     }
     if (st == LXA2_OK) st = write_ascii(v, "\"", 1);
     v->copied = end;

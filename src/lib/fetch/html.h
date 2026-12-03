@@ -60,8 +60,9 @@ typedef char* (*BxFetchLinkRewriteCallback)(void* userdata, const char* url);
  * links from embedded requisites; callers own URL resolution. */
 int bx_fetch_html_extract_links(const char* html_data, size_t len, BxFetchHtmlLinkCallback cb, void* userdata, BxFetchHtmlBaseCallback base_cb);
 /* Rewrite effective source attributes in source order, excluding templates.
- * Replacements currently require ASCII; other replacement URLs fail with
- * ENOTSUP. Preserve original bytes outside replaced spans, including source encoding.
+ * Replacement URLs must be valid UTF-8. Escape them in the confirmed source
+ * encoding; fail with ENOTSUP if no faithful spelling exists. Preserve
+ * original bytes outside replaced spans.
  * Returned buffer is heap-allocated and must be freed by the caller.
  * Optional output_len receives its byte length, or zero on failure. */
 /* With base_cb, base hrefs become "./" after resolving their original value. */
