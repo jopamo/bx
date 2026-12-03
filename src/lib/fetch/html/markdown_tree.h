@@ -21,7 +21,10 @@ static inline lxa2_status md_at(const lxa2_dom* tree, uint32_t id, uint32_t limi
 }
 
 static inline lxa2_status md_child(const lxa2_dom* tree, MdNode n, MdNode* out) {
-    return md_at(tree, n.first, n.view.after, out);
+    lxa2_status st = md_at(tree, n.first, n.view.after, out);
+    if (st == LXA2_OK && out->limit && out->view.kind == LXA2_TEMPLATE_CONTENT)
+        *out = (MdNode){0}; /* Owned fragment, not a document child. */
+    return st;
 }
 
 static inline lxa2_status md_next(const lxa2_dom* tree, MdNode n, MdNode* out) {
@@ -50,6 +53,10 @@ static inline lxa2_status md_text(const lxa2_dom* tree, MdNode n, struct bx_text
         lxa2_node v;
         lxa2_status st = lxa2_read(tree, i, &v);
         if (st != LXA2_OK) return st;
+        if (v.kind == LXA2_TEMPLATE_CONTENT) {
+            i = v.after - 1;
+            continue;
+        }
         if (v.kind != LXA2_TEXT) continue;
         if (v.data.size > limit - out->length) return LXA2_LIMIT;
         if (!bx_text_buffer_append_span(out, (const char*)v.data.data, v.data.size))
